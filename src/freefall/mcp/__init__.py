@@ -120,12 +120,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         text: str,
         mode: Mode = "dry-run",
         provider: str | None = None,
-        decider: str | None = None,
     ) -> dict:
-        """Start a task. Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call(
-            "run_task", text=text, mode=mode, provider=provider, decider=decider
-        )
+        """Start a task in `mode` (that task only; the session's own mode is kept). Poll
+        freefall_task_status with task_id. Drive needs explicit app consent. The brain's own
+        safety checker judges every action: a caller cannot choose it."""
+        return await bridge.call("run_task", text=text, mode=mode, provider=provider)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:

@@ -191,8 +191,12 @@ class LiveAgent:
         await self.backend.close()
 
     def cancel_tools(self) -> None:
+        """Cancel running tool calls, except the one doing the cancelling (a `task stop`
+        tool call must be able to finish its own stop)."""
+        me = asyncio.current_task()
         for t in list(self.tasks):
-            t.cancel()
+            if t is not me:
+                t.cancel()
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
@@ -274,6 +278,7 @@ class LiveAgent:
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
             if ev.kind == "closed":
+                self.s.live_ended(self)  # detach first: the client may ask for a new session right away
                 await self.s.emit("live.state", on=False, provider=self.backend.name, error="live session closed")
                 return
 

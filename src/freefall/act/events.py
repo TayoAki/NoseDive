@@ -182,5 +182,6 @@ def release_all(held: HeldState) -> list[OSEvent]:
         held.button = None
     while held.keys:
         k = held.keys.pop()
-        evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags))
+        if k in KEY_CODES:  # a name from another vocabulary must never stop the rest being released
+            evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags))
     return evs

@@ -238,7 +238,7 @@ Tools:
 | Tool | What it does |
 |---|---|
 | `freefall_observe` | Latest screen frame plus label, mode and tasks |
-| `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
+| `freefall_run_task` | Start a task (`text`, `mode` for that task only, optional `provider`); returns a task id. The brain's own safety checker judges it: a caller cannot choose one |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |

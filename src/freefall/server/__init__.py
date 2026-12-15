@@ -13,25 +13,34 @@ from .dispatch import DryRunOnly
 from .session import Session
 
 
-def socket_path(port):
-    directory = Path.home() / ".freefall"
-    directory.mkdir(mode=0o700, exist_ok=True)
+def private_dir(directory):
+    """Create `directory` for this user only. One that exists with looser permissions is
+    tightened when it is ours (`freefall run` used to create it 0755); one that belongs to
+    somebody else is refused."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError("~/.freefall must be private (0700)")
-    return directory / f"control-{port}.sock"
+    if info.st_uid != os.getuid():
+        raise PermissionError(f"{directory} belongs to another user")
+    if info.st_mode & 0o077:
+        directory.chmod(0o700)
+    return directory
+
+
+def socket_path(port):
+    return private_dir(Path.home() / ".freefall") / f"control-{port}.sock"
 
 
 class Hub:
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, deciders=None):
         self.cfg = cfg
+        self.deciders = deciders  # test seam, see Session
         self.sessions = set()
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws)
+        s = Session(self.cfg, ws, deciders=self.deciders)
         try:
             raw = await asyncio.wait_for(ws.recv(), 10)
             if not isinstance(raw, str):

@@ -18,14 +18,18 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
 from ..types import Frame
-from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, held_from_client, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, *, deciders=None):
+        """`deciders` (spec, cfg) -> Decider replaces the registry lookup. It exists so tests
+        and benches can inject a double in code; nothing in config, on the command line or
+        on the wire can reach it."""
+        self._deciders = deciders
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -37,6 +41,8 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self.serial = 0
+        self.cmd_id = None  # id of the command being dispatched, set by SessionBrain
+        self.restore_mode = None  # the mode to return to when a task that asked for another one ends
         self.pending = {}
         self.audio = bytearray()
         self.job = None
@@ -268,12 +274,14 @@ class Session:
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
+            # Each reply kind may only answer its own kind of request. The key
+            # prefix says which: "c_" a command, "cf_" a confirmation, "ax_" a query.
             case "computer.command.results":
                 for r in d["results"]:
-                    if r["cmd_id"] == getattr(self, "cmd_id", None):
+                    if str(r["cmd_id"]).startswith("c_"):
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
-                if d["confirm_id"] != getattr(self, "cmd_id", None):
+                if str(d["confirm_id"]).startswith("cf_"):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
@@ -284,7 +292,8 @@ class Session:
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
-                self.resolve(d["query_id"], d)
+                if str(d["query_id"]).startswith("ax_"):
+                    self.resolve(d["query_id"], d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -332,12 +341,24 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False):
+    def decider(self):
+        """The brain's own checker. Callers cannot choose it: whoever starts a task must not
+        also pick who judges it. A scripted checker scores every action as safe, so outside
+        dry-run it is refused, exactly like a scripted planner."""
+        spec = self.cfg.decider
+        if self._deciders is not None:
+            return self._deciders(spec, self.cfg)
+        if scripted(spec) and not self.scripted_ok(self.mode):
+            raise DryRunOnly("The fake checker scores every action as safe, so it runs in dry-run only. "
+                             "Switch to Dry-run, or configure a real decider.")
+        return get_decider(spec, self.cfg)
+
+    def brain(self, provider=None, planning=False):
         """planning=True: the provider writes the lines (a task), not the owner (`act`)."""
         cfg = self.cfg
-        decision = get_decider(decider or cfg.decider, cfg)
+        decision = self.decider()
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        held_from_client(sink, self.state.get("held", []))
         b = SessionBrain(
             provider=get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -367,7 +388,9 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None):
+    async def start(self, text, mode=None, provider=None, key=None):
+        """Start a task. `mode` applies to this task only: when it ends the session
+        returns to the mode it was in."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -379,10 +402,11 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, planning=True)
         except Exception:
             self.mode = previous
             raise
+        self.restore_mode = previous if self.mode != previous else None
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -407,18 +431,31 @@ class Session:
             self.tasks.note(result.summary or result.status, t.id)
             if result.status != "done":
                 self.stopped.add(t.id)
+                self.last_error = f"task ended {result.status}: {result.error or result.summary}"[:300]
                 await self.emit(
                     "error",
                     code=result.status,
                     message="Task ended without verification",
                 )
-        except Exception:
+        except Exception as exc:
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            # The detail stays local (logs, benches); the client gets the kind of failure only.
+            self.last_error = f"task failed: {type(exc).__name__}: {exc}"[:300]
+            if self.telemetry:
+                self.telemetry.event("task_error", task_id=t.id, error=self.last_error)
+            await self.emit("error", code="task", message=f"Task failed ({type(exc).__name__})")
+        finally:
+            self.end_task_mode()  # also when the task is cancelled
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def end_task_mode(self):
+        """Return to the mode the session was in before a task asked for another one."""
+        mode, self.restore_mode = self.restore_mode, None
+        if mode is not None and mode in self.modes and (mode != "drive" or self.consent):
+            self.mode = mode
 
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None):
@@ -435,7 +472,7 @@ class Session:
             except Exception:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
+        decider = self.decider()
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
@@ -454,6 +491,13 @@ class Session:
         if agent is not None:
             await agent.close()
             await self.emit("live.state", on=False, provider=agent.backend.name)
+
+    def live_ended(self, agent):
+        """The live backend closed on its own. Detach its agent so a new `live.start`
+        works and push-to-talk audio stops flowing into a dead session."""
+        if self.live is agent:
+            self.live = None
+            self.audio.clear()
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -484,34 +528,60 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def live_act(self, lines):
-        """Live tool `act`: the same path as MCP act (safety gate, modes)."""
-        if self.job and not self.job.done():
-            return ["busy: a delegated task is running (task stop to cancel it)"]
+    async def run_lines(self, lines):
+        """Run command lines as the session's one acting job (MCP `act`, Live `act`).
+
+        Registering the job is what makes "one actor at a time" true: `idle()` then
+        refuses a planner task, a mode change or a second batch until this one ends."""
+        self.idle()
         self.validate_mode(self.mode)
-        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-            return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
-        try:
+
+        async def act():
+            await self.fresh()
             return await self.brain().raw(lines)
+
+        self.job = asyncio.create_task(act())
+        try:
+            return await self.job
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise ValueError("interrupted")
         finally:
             await self.label("Listening")
 
+    async def live_act(self, lines):
+        """Live tool `act`: the same path as MCP act (safety gate, modes)."""
+        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            return ["denied: " + DryRunOnly.MESSAGE]
+        try:
+            return await self.run_lines(lines)
+        except ValueError as exc:
+            if "busy" in str(exc):
+                return ["busy: a delegated task is running (task stop to cancel it)"]
+            raise
+
     async def stop(self, notify=True):
+        """Cancel whatever is acting. Safe to call from inside a job (a Live tool that
+        asks for a stop): the caller itself is never cancelled, and the busy flag is
+        always cleared."""
         self.stopping = True
-        self.audio.clear()
-        if self.live is not None:
-            self.live.cancel_tools()
-        self.fresh_after = self.clock.now()
-        for job in (self.transcription, self.job):
-            if job and not job.done() and job != asyncio.current_task():
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        if self.current:
-            self.stopped.add(self.current)
-            self.tasks.done(self.current)
-            self.current = None
-        self.stopping = False
+        try:
+            self.audio.clear()
+            if self.live is not None:
+                self.live.cancel_tools()
+            self.fresh_after = self.clock.now()
+            for job in (self.transcription, self.job):
+                if job and not job.done() and job != asyncio.current_task():
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+            if self.current:
+                self.stopped.add(self.current)
+                self.tasks.done(self.current)
+                self.current = None
+            self.end_task_mode()
+        finally:
+            self.stopping = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
@@ -570,26 +640,15 @@ class Session:
                 await self.stop()
                 return dict(stopped=True)
             case "run_task":
-                return await self.start(**args)
+                extra = set(args) - {"text", "mode", "provider"}
+                if any(args[k] is not None for k in extra):
+                    # Notably `decider`: the caller of a task does not choose its safety checker.
+                    raise ValueError(f"run_task takes text, mode and provider, not {', '.join(sorted(extra))}")
+                return await self.start(args["text"], mode=args.get("mode"), provider=args.get("provider"))
             case "act":
-                self.idle()
-                self.validate_mode(self.mode)
-
-                async def act():
-                    await self.fresh()
-                    return await self.brain().raw(args["lines"])
-
-                self.job = asyncio.create_task(act())
-                try:
-                    return await self.job
-                except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
-                        raise
-                    raise ValueError("interrupted")
-                finally:
-                    await self.label("Listening")
+                return await self.run_lines(args["lines"])
             case "decide":
-                answers = await get_decider(self.cfg.decider, self.cfg).decide(
+                answers = await self.decider().decide(
                     [Question(**q) for q in args["questions"]],
                     images=self.ring.latest(),
                 )

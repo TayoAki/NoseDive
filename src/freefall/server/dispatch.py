@@ -10,6 +10,9 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import MUTATING, POINTER, Command, parse_line
 from ..safety.gate import SafetyGate
+from ..specs import scripted
+
+__all__ = ["DryRunOnly", "SessionBrain", "WireGate", "WireSink", "scripted", "stale", "target"]
 
 
 def target(cmd, frame):
@@ -56,13 +59,14 @@ class WireGate(SafetyGate):
             confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
+            mode=cfg.risk_check,  # the same setting `freefall run` honours
         )
 
         self.held = session.held
 
     async def ask(self, cmd, verdict):
         s = self.s
-        key = uuid.uuid4().hex
+        key = "cf_" + uuid.uuid4().hex  # the prefix keeps other reply kinds from answering a confirmation
         await s.label("Waiting for you")
         approved = await s.request(
             key,
@@ -99,12 +103,12 @@ class DryRunOnly(ValueError):
         super().__init__(message)
 
 
-SCRIPTED_VENDORS = {"fake"}
-
-
-def scripted(spec: str | None) -> bool:
-    """True for providers that replay a fixed script instead of looking at the screen."""
-    return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
+def held_from_client(sink, names) -> None:
+    """Copy the client's held input into the sink. The client reports keys by name and
+    a held mouse button as "mouse_<button>" (also accepted: "mouse:<button>")."""
+    sink.held.keys = [n for n in names if not n.startswith(("mouse_", "mouse:"))]
+    buttons = [n[6:] for n in names if n.startswith(("mouse_", "mouse:"))]
+    sink.held.button = buttons[-1] if buttons else None
 
 
 class WireSink(Executor):
@@ -163,7 +167,7 @@ class SessionBrain(Brain):
                 assessment.cancel()
             return
         if not s.local:
-            self.executor.held.keys = list(s.state.get("held", []))
+            held_from_client(self.executor, s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)

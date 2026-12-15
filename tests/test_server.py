@@ -3,77 +3,19 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from io import BytesIO
 from tempfile import TemporaryDirectory
 
 import pytest
-from PIL import Image
-from websockets.asyncio.server import unix_serve
-from websockets.asyncio.client import unix_connect
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from freefall.config import Config
 from freefall.mcp import build
 from freefall.providers.fake import FakeProvider
-from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import stale
 from freefall.commands import parse_line
 
-
-def frame(seq=17, color="white"):
-    buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
-    return HEADER.pack(1, 0.5, seq) + buf.getvalue()
-
-
-async def send(ws, kind, **data):
-    await ws.send(json.dumps(dict(type=kind, data=data)))
-
-
-async def until(ws, kind, **fields):
-    async with asyncio.timeout(3):
-        while True:
-            event = json.loads(await ws.recv())
-            assert event["session"] and event["id"] and event["ts"] >= 0
-            data = event["data"]
-            if event["type"] == kind and fields.items() <= data.items():
-                return data
-            assert event["type"] != "computer.commands", event
-
-
-@asynccontextmanager
-async def client(mode="dry-run"):
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with (
-            unix_serve(hub.websocket, path),
-            unix_connect(path, uri="ws://localhost/v1/session") as ws,
-        ):
-            await send(
-                ws,
-                "session.create",
-                mode=mode,
-                modes=["dry-run", "background", "drive"],
-            )
-            await until(ws, "session.created", brain="freefall/0.2")
-            await until(ws, "computer.label.updated", label="Listening")
-            await ws.send(frame())
-            await send(ws, "media.frame.meta", seq=17, display=7)
-            s = next(iter(hub.sessions))
-            await s.ring.wait_first()
-            yield ws, s
-
-
-async def ack(ws, c, ok=True):
-    await send(
-        ws,
-        "computer.command.results",
-        results=[
-            dict(cmd_id=c["cmd_id"], at=1, ok=ok, error="" if ok else "stale_target")
-        ],
-    )
+from wire import ack, client, frame, send, until
 
 
 def test_streaming_and_audio(monkeypatch):

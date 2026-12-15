@@ -364,7 +364,7 @@ def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):
         await ws.send(json.dumps(dict(type=kind, data=data)))
 
     async def run():
-        hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+        hub = Hub(Config(provider="fake", decider="local", stt="fake:search"), deciders=lambda spec, cfg: FakeDecider())
         with TemporaryDirectory(dir="/tmp") as tmp:
             path = tmp + "/ws"
             async with (
