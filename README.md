@@ -79,7 +79,7 @@ flowchart LR
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
-- **Safe by default.** Dry-run unless you pass `--live`. See [Safety](#safety).
+- **Safe by default.** Dry-run in the command line unless you pass `--live`, and in the app until you pick another mode. See [Safety](#safety).
 
 ## Command line
 
@@ -105,7 +105,7 @@ freefall run --dry-run --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-When the dry run looks right, go live. Freefall asks you to confirm first. Press **Esc twice** within one second to stop everything; touching the mouse or keyboard pauses the agent.
+When the dry run looks right, go live. Freefall asks you to type `live` first (`--yes-live` skips the question, for scripts). Press **Esc twice** within one second to stop everything; touching the mouse or keyboard pauses the agent.
 
 ```bash
 freefall run --live --text "search for Jev in the browser" \
@@ -127,7 +127,7 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: risk check, confirmation for sends and deletes, dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** With a target app set, only that app is captured and read: accessibility lookups read the target app only, password field values are never read, and anything outside the target app's windows is masked out of the frames.
-- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Providers.** `live_provider` in your config file (see [Configuration](#configuration)): `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
@@ -153,11 +153,13 @@ make app-debug                       # same with a faster debug build
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. API keys you paste in onboarding or Settings are stored in your login Keychain and handed only to that brain process, never written to files. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings:
+To run the brain yourself (another port, your own keys from the environment), start it first and the app uses it, or turn off "Start the brain automatically" in Settings:
 
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
+
+**The app only talks to your brain.** Port 8765 is a port on your Mac: anything could be listening there. Before the app sends a frame or runs a command, the app and the brain each prove they can read `~/.freefall/link-token`, a file only your user can read, without sending it. A program that cannot read the file gets nothing from the app and nothing from the brain. For a brain on another machine, keep `--host 127.0.0.1` there, reach it through an SSH tunnel and copy its token file to the same path on your Mac: the link is authenticated, not encrypted.
 
 Hold ⌃Space to talk, or type in the popover.
 
@@ -168,7 +170,7 @@ Hold ⌃Space to talk, or type in the popover.
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
 | Microphone | push to talk, open only while ⌃Space is held |
-| Input Monitoring | only if macOS refuses the listen-only input tap without it |
+| Input Monitoring | hearing Esc twice. Background and Drive do not start without it, because nothing else could stop them from the keyboard |
 
 **Three modes.** Pick one in the popover.
 
@@ -178,11 +180,11 @@ Hold ⌃Space to talk, or type in the popover.
 
 | Mode | What it does | Your pointer | When you touch the mouse or keyboard |
 |---|---|---|---|
-| Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
-| Background (app default) | Acts inside the target app through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
+| Dry-run (app default) | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
+| Background | Acts inside the target app through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 
-In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
+In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now; when the countdown ends without an answer, the action does not run. The time is yours to set in Settings (1 to 10 seconds):
 
 <p align="center">
   <img src="assets/freefall-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Freefall companion waits on the Search button." width="600">
@@ -202,6 +204,8 @@ For scripts and CI there is a headless client with the same stack and no UI:
 app/build/freefall-client doctor           # permissions, displays, keyboard layout
 app/build/freefall-client connect --brain ws://127.0.0.1:8765 --mode background --target-app FixtureApp
 ```
+
+On a machine where Input Monitoring is not granted, Background needs `--no-kill-switch`, which says what it gives up. `freefall-client act`, which runs lines with no brain and so no safety gate, needs `--app NAME` outside dry-run.
 
 Swift tests run offline (no capture, no microphone, no posted input; one test starts the brain from `.venv` on a free local port when it exists):
 
@@ -261,9 +265,15 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `local` (offline, words only).
+
+The decision model is the safety checker, so it is never silently absent. When its key is missing, Freefall asks the planner's own provider instead (`structured:<your provider>`) and says so. With no model to ask at all it uses `local`, which can judge typed text and nothing that depends on the screen: every click and every Return then needs your confirmation.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+
+### Configuration
+
+Settings come from `~/.config/freefall/config.toml`, then `FREEFALL_*` environment variables, then command-line flags. A `freefall.toml` in the directory you happen to be in is **not** loaded: a project you cloned could otherwise point your API key at its own server or turn the risk check off. To use such a file, name it: `--config ./freefall.toml` or `FREEFALL_CONFIG=./freefall.toml`. `freefall doctor` and every run say when a provider URL is not the vendor's own, and warn when the risk check is off.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
@@ -309,12 +319,15 @@ A line that starts with a verb but is not exactly one command is rejected: the p
 
 Freefall can see your screen and, in live mode, use your mouse and keyboard. It is built so you stay in charge:
 
-- **Dry-run is the CLI default.** Nothing is injected unless you pass `--live` and confirm. In the app you pick the mode, and Drive mode needs its own opt-in in Settings.
-- **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
+- **Dry-run is the default, everywhere.** The command line injects nothing unless you pass `--live` and type `live`. The app starts in Dry-run; Background and Drive are modes you pick, and Drive needs its own opt-in in Settings. Take that opt-in back and the app returns to Dry-run.
+- **Esc twice stops everything.** Press it twice within one second: held keys are released at once and a model call in progress is abandoned. `--live`, Background and Drive refuse to start when they cannot listen for it. The two overrides say what they give up: `freefall run --no-tap` and `freefall-client --no-kill-switch`.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it.
-- **Confirmation before irreversible actions.** Sending, deleting, buying and similar actions need your confirmation in live mode.
+- **Unknown risk asks.** Every click, key press and typed text is judged before it runs. A command runs unasked only when a checker scored it as low risk. No checker, a slow one, a failed one or an answer without a score all mean you are asked. Sending, deleting, buying and similar actions always ask, and typing a dangerous shell command is refused outright.
+- **No answer means no.** A confirmation that times out, a closed terminal and anything but an explicit yes all leave the action undone.
+- **Only your brain, only your app.** The app and the brain prove to each other that they belong to your user account before a single frame or command passes (see [The macOS app](#the-macos-app)).
+- **Text on screen is not an instruction.** The planner is told to treat web pages, emails and documents as content, never as commands, and the gate still judges every action. This lowers the risk of a page steering the agent; it does not remove it. Watch what it does on untrusted pages.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Screenshots go only to the model providers you choose; use a local model if that is not acceptable.
-- **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
+- **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients. A caller cannot pick the safety checker or switch it off.
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
@@ -343,10 +356,11 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
+Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines, [GLOSSARY.md](GLOSSARY.md) for the words the code uses, [PROTOCOL.md](PROTOCOL.md) for what the app and the brain say to each other, and [docs/adr](docs/adr) for why the safety decisions are what they are.
 
 ```bash
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)
+make check                    # lint and types, as CI runs them
 ```
 
 ## License
