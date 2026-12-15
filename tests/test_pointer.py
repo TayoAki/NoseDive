@@ -30,6 +30,7 @@ from freefall.privacy import box_around
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
+from freefall.server.link import PROTOCOL
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -371,7 +372,7 @@ def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):
                 unix_serve(hub.websocket, path),
                 unix_connect(path, uri="ws://localhost/v1/session") as ws,
             ):
-                await send(ws, "session.create", mode="background", modes=["dry-run", "background"],
+                await send(ws, "session.create", protocol=PROTOCOL, mode="background", modes=["dry-run", "background"],
                            target_app="FixtureApp")
                 async with asyncio.timeout(3):
                     while json.loads(await ws.recv())["type"] != "session.created":

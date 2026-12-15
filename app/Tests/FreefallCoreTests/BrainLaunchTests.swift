@@ -23,7 +23,8 @@ import Testing
         #expect(BrainLaunch.providers.filter(\.scripted).map(\.name) == ["Demo"])
         // Real models keep the requested mode; Drive still needs consent.
         #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
+        // Without consent nothing is injected: Background posts real input too, so it is no fallback.
+        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .dryRun)
         #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local", driveConsent: false) == .background)
         #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini", driveConsent: true) == .dryRun)
     }
@@ -66,6 +67,8 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8765).contains("make app"))
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).hasPrefix("Port 8765 is taken"))
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.freefall must be private (0700)", port: 1).contains("chmod 700"))
+        #expect(BrainLaunch.explain(logTail: "PermissionError: /Users/me/.freefall belongs to another user", port: 1).contains("another user"))
+        #expect(BrainLaunch.explain(logTail: "ValueError: /Users/me/.freefall/link-token is damaged; delete it", port: 1).contains("Delete ~/.freefall/link-token"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }

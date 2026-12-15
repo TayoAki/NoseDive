@@ -52,12 +52,12 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
-    @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
-    @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky") } }
+    // Taking Drive consent back stops real input: the mode drops to a dry run, not to Background.
+    @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .dryRun } } }
+    /// Seconds a confirmation waits for an answer before it counts as "no" (1-10).
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
 
@@ -90,16 +90,15 @@ final class AppState: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        // A first launch injects nothing: Background and Drive are modes the user picks.
+        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .dryRun
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
-        confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        countdown = d.object(forKey: "countdown") as? Int ?? 3
+        countdown = d.object(forKey: "countdown") as? Int ?? 10
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         onboarded = d.bool(forKey: "onboarded")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
@@ -188,6 +187,7 @@ final class AppState: ObservableObject {
         if let u = URL(string: brainURL) { cfg.brainURL = u }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
+        cfg.confirmSeconds = Double(countdown)
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true

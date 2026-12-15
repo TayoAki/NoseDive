@@ -38,7 +38,9 @@ echo "   search-field at frame px $FIELD, search-button at $BUTTON"
 FRONT_BEFORE="$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true')"
 
 echo "== freefall-client connect --mode background --target-app FixtureApp"
+# --no-kill-switch: this unattended run is limited to FixtureApp and must not depend on Input Monitoring.
 "$FREEFALL_CLIENT" connect --brain ws://127.0.0.1:8765 --mode background --target-app FixtureApp --confirm yes --once 40 \
+  --no-kill-switch \
   >"$LOG/freefall-client.log" 2>&1 &
 OSKPID=$!
 sleep 4

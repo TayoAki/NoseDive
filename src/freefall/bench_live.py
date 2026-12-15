@@ -177,8 +177,9 @@ class Bench:
         from websockets.asyncio.server import serve
 
         from .server import Hub
+        from .server.link import load_token
 
-        self.hub = Hub(self.cfg)
+        self.hub = Hub(self.cfg, token=load_token())  # the client reads the same token file
         self.server = await serve(self.hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
         self.port = self.server.sockets[0].getsockname()[1]
 
@@ -198,6 +199,7 @@ class Bench:
         proc = await asyncio.create_subprocess_exec(
             str(self.freefall), "connect", "--brain", f"ws://127.0.0.1:{self.port}", "--mode", "background",
             "--target-app", "FixtureApp", "--confirm", "yes", "--fps", "4",
+            "--no-kill-switch",  # unattended and limited to FixtureApp: must not depend on Input Monitoring
             stdout=fh, stderr=subprocess.STDOUT,
         )
         for _ in range(100):

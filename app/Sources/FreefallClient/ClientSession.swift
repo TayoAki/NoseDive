@@ -21,6 +21,15 @@ public struct SessionConfig {
     public var interruptsOnInput: Bool { interruptOnUserInput ?? (mode != .background) }
     /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
     public var speakLive = false
+    /// Proves to the brain that this client is the user's, and lets the client check that
+    /// the brain is (see BrainLink). nil when none was found: then no brain is trusted.
+    public var linkToken: String? = BrainLink.localToken()
+    /// Background and Drive refuse to start when the input tap cannot be installed, because
+    /// Esc twice could not stop them. false is for freefall-client on machines without
+    /// Input Monitoring; Drive needs the tap either way.
+    public var requireInputTap = true
+    /// How long a confirmation waits for an answer before it counts as "no".
+    public var confirmSeconds: Double = 10
     public init() {}
 }
 
@@ -78,6 +87,9 @@ public final class ClientSession {
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
+    /// What may pass before the brain has proved itself: nothing but session.create out,
+    /// nothing but session.created in.
+    lazy var link = BrainLink.Gate(handshake: BrainLink.Handshake(token: self.config.linkToken))
     var lastState: ClientState?
     var stateTimer: Timer?
 
@@ -95,7 +107,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
+            guard let self, self.link.trusted, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -113,11 +125,14 @@ public final class ClientSession {
             DispatchQueue.main.async { self?.userInput(d) }
         }
         if !t.start() {
-            if config.mode == .drive {
-                events.disconnected("Drive requires Input Monitoring")
+            // Without the tap Esc twice cannot stop the agent. Only a dry run, which
+            // injects nothing, may go on without it.
+            if config.mode == .drive || (config.mode == .background && config.requireInputTap) {
+                let name = config.mode == .drive ? "Drive" : "Background"
+                events.disconnected("\(name) mode needs Input Monitoring, so that Esc twice can stop Freefall. Allow it in System Settings > Privacy & Security > Input Monitoring, or switch to Dry-run.")
                 return
             }
-            events.log("input tap unavailable; user takeover detection is off")
+            events.log("input tap unavailable: Esc twice and user takeover detection are OFF")
         }
         tap = t
         connection.connect()
@@ -149,12 +164,22 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            for (key, value) in link.handshake.createFields { o[key] = value }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
-        events.log("connected to brain, mode \(config.mode.rawValue)")
+        events.log("connected; checking that this is your brain")
+        // No frame, state or audio leaves until the brain has proved itself: see `handle`.
+    }
+
+    /// The brain proved it holds the link token: answer with our proof and start streaming.
+    func begin(_ created: SessionCreated, proof: String) {
+        sessionID = created.session
+        send(EventType.sessionAuth, ["proof": proof])
+        events.log("brain verified, mode \(config.mode.rawValue)")
         if config.captureEnabled { startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        events.connected(created)
     }
 
     func startCapture() {
@@ -215,7 +240,7 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
-        guard let data = try? JSONValue.from(payload) else { return }
+        guard link.maySend(type: type), let data = try? JSONValue.from(payload) else { return }
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
@@ -230,10 +255,14 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        guard link.trusted else { return }
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
-    public func endAudio() { connection.send(Envelope(type: EventType.inputAudioEnd, session: sessionID, ts: clock.now(), data: [:])) }
+    public func endAudio() {
+        guard link.trusted else { return }
+        connection.send(Envelope(type: EventType.inputAudioEnd, session: sessionID, ts: clock.now(), data: [:]))
+    }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
 
@@ -271,7 +300,7 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen else { return }
+        guard connection.isOpen, link.trusted else { return }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -293,7 +322,7 @@ public final class ClientSession {
     func publishState() {
         let front = Apps.frontmost
         let p = Displays.pointer
-        guard !busy else { return }
+        guard !busy, link.trusted else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.targetApp != nil, targetPID: targetPID)
@@ -314,12 +343,26 @@ public final class ClientSession {
     // MARK: - Incoming
 
     func handle(_ env: Envelope) {
-        switch env.type {
-        case EventType.sessionCreated:
-            if let c = try? env.payload(SessionCreated.self) {
-                sessionID = c.session
-                events.connected(c)
+        switch link.received(type: env.type, data: env.data) {
+        case .ignore:
+            return  // from a peer that has not proved itself (or a second session.created)
+        case .refuse(let why):
+            events.log("not connecting: \(why)")
+            events.disconnected(why)
+            close()
+            return
+        case .begin(let proof):
+            guard let created = try? env.payload(SessionCreated.self) else {
+                events.disconnected("The brain's first message could not be read.")
+                close()
+                return
             }
+            begin(created, proof: proof)
+            return
+        case .deliver:
+            break
+        }
+        switch env.type {
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
@@ -385,7 +428,7 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
+            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, config.confirmSeconds))
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

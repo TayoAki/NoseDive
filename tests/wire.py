@@ -16,6 +16,7 @@ from websockets.asyncio.server import unix_serve
 from freefall.config import Config
 from freefall.decide.fake import FakeDecider
 from freefall.server import Hub
+from freefall.server.link import PROTOCOL
 from freefall.server.session import HEADER
 
 
@@ -53,7 +54,7 @@ async def client(mode="dry-run", *, config=None, deciders="fake", modes=("dry-ru
             unix_serve(hub.websocket, path),
             unix_connect(path, uri="ws://localhost/v1/session") as ws,
         ):
-            await send(ws, "session.create", mode=mode, modes=list(modes), **create)
+            await send(ws, "session.create", protocol=PROTOCOL, mode=mode, modes=list(modes), **create)
             await until(ws, "session.created", brain="freefall/0.2")
             await until(ws, "computer.label.updated", label="Listening")
             await ws.send(frame())

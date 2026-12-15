@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import struct
 from pathlib import Path
 
@@ -10,20 +9,10 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed
 
 from .dispatch import DryRunOnly
+from .link import Handshake, LinkRefused, load_token, private_dir
 from .session import Session
 
-
-def private_dir(directory):
-    """Create `directory` for this user only. One that exists with looser permissions is
-    tightened when it is ours (`freefall run` used to create it 0755); one that belongs to
-    somebody else is refused."""
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = directory.stat()
-    if info.st_uid != os.getuid():
-        raise PermissionError(f"{directory} belongs to another user")
-    if info.st_mode & 0o077:
-        directory.chmod(0o700)
-    return directory
+__all__ = ["Hub", "Session", "private_dir", "serve", "socket_path"]
 
 
 def socket_path(port):
@@ -31,9 +20,13 @@ def socket_path(port):
 
 
 class Hub:
-    def __init__(self, cfg, *, deciders=None):
+    def __init__(self, cfg, *, deciders=None, token=None):
         self.cfg = cfg
         self.deciders = deciders  # test seam, see Session
+        # The link token (see link.py). None leaves the link unauthenticated: only
+        # code that builds a Hub in-process does that; `serve` always passes one.
+        self.token = token
+        self.link_timeout_s = 10.0  # how long a client has to answer the brain's proof with its own
         self.sessions = set()
 
     async def websocket(self, ws):
@@ -50,7 +43,18 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
-            await s.create(first["data"])
+            link = Handshake(self.token)
+            auth = link.answer(first["data"])
+            await s.create(first["data"], auth=auth)
+            if auth is not None:
+                # Nothing else is read, and no session exists for MCP to drive,
+                # until the client has shown that it holds the token too.
+                try:
+                    reply = await asyncio.wait_for(ws.recv(), self.link_timeout_s)
+                except TimeoutError:
+                    raise LinkRefused("link authentication timed out") from None
+                link.verify(reply)
+            await s.ready()
             self.sessions.add(s)
             async for msg in ws:
                 try:
@@ -73,6 +77,8 @@ class Hub:
                         code="bad_event",
                         message="Invalid event or busy session",
                     )
+        except LinkRefused as exc:
+            await ws.close(1008, exc.reason)
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
             await ws.close(1008, "invalid session.create or missing consent")
         except ConnectionClosed:
@@ -102,7 +108,7 @@ class Hub:
 
 
 async def serve(host, port, cfg):
-    hub = Hub(cfg)
+    hub = Hub(cfg, token=load_token())
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
         async with await asyncio.start_unix_server(hub.control, socket_path(port)):
             await asyncio.Future()

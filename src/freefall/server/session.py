@@ -20,6 +20,7 @@ from ..tasks import TaskStore
 from ..types import Frame
 from ..brain.loop import Outcome
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, held_from_client, scripted
+from .link import PROTOCOL
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
@@ -134,7 +135,9 @@ class Session:
         and benches): events then go to that app's pid and nowhere else."""
         return mode == "dry-run" or (mode == "background" and bool(self.target_app) and not self.local)
 
-    async def create(self, data):
+    async def create(self, data, auth=None):
+        """Apply `session.create` and answer it. `auth` is the brain's half of
+        the link handshake (see link.py), sent back in `session.created`."""
         modes = data.get("modes", [])
         displays = data.get("displays", [])
         if not isinstance(modes, list) or not isinstance(displays, list):
@@ -152,13 +155,19 @@ class Session:
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
         self.target_app = target if isinstance(target, str) and target.strip() else None
-        await self.emit(
-            "session.created",
+        created = dict(
             session=self.id,
             brain="freefall/0.2",
+            protocol=PROTOCOL,
             provider=self.cfg.provider,
             decider=self.cfg.decider,
         )
+        if auth is not None:
+            created["auth"] = auth
+        await self.emit("session.created", **created)
+
+    async def ready(self):
+        """The link is trusted: the session starts talking."""
         await self.emit("computer.label.updated", label=self.status)
 
     def media(self, msg):

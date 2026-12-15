@@ -6,6 +6,7 @@ import FreefallCore
 //
 //   freefall-client connect [--brain URL] [--mode dry-run|background|drive] [--target-app NAME] [--fps 4]
 //               [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
+//               [--no-kill-switch]   background mode without Input Monitoring: Esc twice will NOT stop it
 //               [--live [--live-provider gemini-live:gemini-4-live] [--speak]]
 //   freefall-client act [--mode ...] [--target-app NAME] LINE...      run lines locally (no brain)
 //   freefall-client ax --app NAME [--depth N]                         print the AX tree
@@ -21,7 +22,7 @@ struct Args {
 
     init(_ argv: [String]) {
         var i = 0
-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
+        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect", "no-kill-switch"]
         while i < argv.count {
             let a = argv[i]
             if a.hasPrefix("--") {
@@ -92,6 +93,8 @@ case "act":
     if args.positional.isEmpty { fail("act needs at least one command line") }
     let mode = args.mode()
     if mode == .drive { fail("act refuses drive mode; use the app with explicit consent") }
+    // No brain means no safety gate and no Esc twice: real input needs a named target at least.
+    if mode != .dryRun && args.app == nil { fail("act --mode \(mode.rawValue) needs --app NAME; without it the lines go to whatever is under the pointer") }
     Probe.act(lines: args.positional, mode: mode, app: args.app, preferAX: !args.flags.contains("no-ax"))
 case "hit":
     // freefall-client hit --app NAME X Y (frame pixels): what AX sees at a point.

@@ -1,9 +1,11 @@
 import Foundation
 
-/// Client <-> brain wire contract (protocol v1).
+/// Client <-> brain wire contract (protocol 2: see `BrainLink` for the
+/// handshake that opens every connection).
 public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
+    public static let sessionAuth = "session.auth"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"

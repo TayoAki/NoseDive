@@ -637,6 +637,10 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"WARNING: listening on {args.host}, which other machines may reach. The link is authenticated "
+              "(the client needs this Mac's ~/.freefall/link-token) but not encrypted: screen frames and "
+              "commands cross the network in the clear. Keep --host 127.0.0.1 and use an SSH tunnel.", flush=True)
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
           f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
     try:

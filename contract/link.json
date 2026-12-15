@@ -1,0 +1,106 @@
+{
+  "about": [
+    "The app-to-brain link's contract (src/freefall/server/link.py and app/Sources/FreefallCore/BrainLink.swift).",
+    "Each side proves it holds the link token without sending it: proof = HMAC-SHA256(token,",
+    "\"freefall-link-v1\\n\" + role + \"\\n\" + client_nonce + \"\\n\" + server_nonce), in lower-case hex.",
+    "Both test suites check their own SHA-256, HMAC and proofs against the values here."
+  ],
+  "protocol": 2,
+  "token_file": "~/.freefall/link-token",
+  "token_env": "FREEFALL_LINK_TOKEN",
+  "sha256": [
+    {
+      "text": "",
+      "hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "text": "abc",
+      "hex": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "text": "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+      "hex": "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hex": "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hex": "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hex": "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hex": "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"
+    },
+    {
+      "text": "The quick brown fox jumps over the lazy dog",
+      "hex": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+    },
+    {
+      "text": "naïve café 😀",
+      "hex": "d3c7272e63c0c2583a361e8e889e2db639c1c6cc697b41c7737cf995e5df3083"
+    }
+  ],
+  "hmac_sha256": [
+    {
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "message": "Hi There",
+      "hex": "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    },
+    {
+      "key_hex": "4a656665",
+      "message": "what do ya want for nothing?",
+      "hex": "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    },
+    {
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "message": "Test Using Larger Than Block-Size Key - Hash Key First",
+      "hex": "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    }
+  ],
+  "proofs": [
+    {
+      "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "client_nonce": "00112233445566778899aabbccddeeff",
+      "server_nonce": "ffeeddccbbaa99887766554433221100",
+      "brain": "fb6bfec1d7bfaf25913a0f09cad646e6923208d769a37bcbc07eea021d9681f8",
+      "client": "b84f8f460d7ebc06dc3a3ec9e7fe51bdd9c050fa14a7f3a8d089b854e14de139"
+    },
+    {
+      "token": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "client_nonce": "00000000000000000000000000000000",
+      "server_nonce": "00000000000000000000000000000000",
+      "brain": "b529f1398401b8e2c9da51cb1f48043f6cb948bee130aca287010332f6044f52",
+      "client": "f26da51015fad67da8b856a84ed0dfcd7f3d4e0615fa55c8429e77a6444e243a"
+    },
+    {
+      "token": "a-token-given-in-the-environment-not-hex",
+      "client_nonce": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "server_nonce": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "brain": "d3395bea7f67f5001667e6608d709341d027134f0d2a4fc28c296182a18a51b2",
+      "client": "8c9d722a84051bb5bb193df7c7fdd4207fedcd9eae2778e2a6c86dddf7abf07f"
+    }
+  ],
+  "nonces": {
+    "valid": [
+      "00112233445566778899aabbccddeeff",
+      "00000000000000000000000000000000",
+      "ffffffffffffffffffffffffffffffff"
+    ],
+    "invalid": [
+      "",
+      "0000000000000000000000000000000",
+      "000000000000000000000000000000000",
+      "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+      "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      " 0000000000000000000000000000000",
+      "0000000000000000000000000000000\n",
+      "0x000000000000000000000000000000"
+    ]
+  }
+}

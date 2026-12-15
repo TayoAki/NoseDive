@@ -16,10 +16,12 @@ public enum BrainLaunch {
     }
 
     /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly), and Drive needs consent.
+    /// script would click and type blindly). Drive needs consent, and without
+    /// it the session injects nothing: it does not fall back to Background,
+    /// which posts real input too.
     public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
         if provider(named: name).scripted { return .dryRun }
-        if requested == .drive && !driveConsent { return .background }
+        if requested == .drive && !driveConsent { return .dryRun }
         return requested
     }
 
@@ -116,6 +118,12 @@ public enum BrainLaunch {
         }
         if t.contains("must be private") {
             return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
+        }
+        if t.contains("belongs to another user") {
+            return "The folder ~/.freefall or its link token belongs to another user. Remove it, then start Freefall again."
+        }
+        if t.contains("link-token is damaged") || t.contains("FREEFALL_LINK_TOKEN must be") {
+            return "The link token is damaged. Delete ~/.freefall/link-token, then start Freefall again."
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
             return "The brain needs Python 3.11 or newer. Run: make app"
