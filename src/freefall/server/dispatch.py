@@ -74,7 +74,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=cmd.raw + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=cmd.canonical + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
         await s.label("Working")
@@ -137,7 +137,9 @@ class WireSink(Executor):
             )
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            # Built from the parsed arguments, never the model's spelling: the client
+            # parses this line again, and it must read the command the gate judged.
+            line=cmd.canonical,
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,

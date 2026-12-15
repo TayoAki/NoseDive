@@ -1,4 +1,6 @@
-from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line
+import pytest
+
+from freefall.commands import MAX_TYPE_CHARS, Command, LineParser, Rejected, format_command, parse_all, parse_line, quote
 
 
 def cmd(line, **kw):
@@ -81,3 +83,46 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+# The grammar itself is pinned by contract/commands.json (tests/test_contract.py), which
+# the Swift parser runs too. What follows is what that file cannot say in one line.
+
+
+def test_typed_text_length_counts_code_points():
+    assert cmd('type "' + "x" * MAX_TYPE_CHARS + '"').args["text"] == "x" * MAX_TYPE_CHARS
+    assert isinstance(parse_line('type "' + "x" * (MAX_TYPE_CHARS + 1) + '"'), Rejected)
+    # "e" + a combining accent is one visible character and two code points: the
+    # Swift parser must count it the same way, or the two disagree near the limit.
+    accented = "e\u0301" * (MAX_TYPE_CHARS // 2)
+    assert cmd(f'type "{accented}"').args["text"] == accented
+    assert isinstance(parse_line(f'type "{accented}e\u0301"'), Rejected)
+
+
+@pytest.mark.parametrize("text", [
+    "", " ", "plain", 'say "hi"', "it's", "back\\slash", "C:\\new\\table", "line\nbreak", "tab\there", "ends with \\",
+    '"', "\\", '\\"', "“curly” ‘quotes’ „low“", "emoji 😀 👨\u200d👩\u200d👧", "- not a bullet", "click 10 20", "`backticks`",
+    "# not a comment", "trailing space ", " leading space", "a\rb", "(call);", "@t1 + cmd+q",
+])
+def test_any_text_survives_being_written_as_a_line_and_read_back(text):
+    for verb in ("type", "say", "done", "note"):
+        if verb == "type" and not text:
+            continue  # typing nothing is rejected
+        line = f"{verb} {quote(text)}"
+        parsed = cmd(line)
+        assert parsed.args == {"text": text}
+        assert parsed.canonical == line
+    assert cmd(f"task add {quote(text)}").args["text"] == text if text else True
+
+
+def test_the_canonical_line_does_not_depend_on_how_the_command_was_written():
+    spellings = ["click 10 20", "- click 10, 20", "1. click(10, 20);", "`CLICK 10 20 left`", "click 10.4 19.6 x1"]
+    assert {cmd(line).canonical for line in spellings} == {"click 10 20 left"}
+    assert cmd('point “Click the Apply button”').canonical == 'point "Click the Apply button"'
+    assert format_command(cmd("release mouse right")) == "release mouse"
+
+
+def test_fractions_are_refused_on_the_grid_too():
+    out = parse_all("click 0.5 0.5\nclick 500 500\n", width=1280, height=800, space="norm1000")
+    assert isinstance(out[0], Rejected) and "fraction of the screen" in out[0].reason
+    assert out[1].raw == "click 640 400 left" and out[1].canonical == out[1].raw

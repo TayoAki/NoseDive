@@ -83,6 +83,24 @@ import Testing
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
     }
 
+    @Test func noTypeEventIsEmptyOrOverfull() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"  // one Character, 11 units
+        let stacked = "a" + String(repeating: "\u{0301}", count: 30) + "b"  // one Character longer than an event
+        let texts = [
+            "", "hello", String(repeating: "x", count: 19) + "\u{1F600}y", String(repeating: family, count: 5),
+            stacked, String(repeating: "\u{1F1EB}\u{1F1F7}", count: 6), String(repeating: "\u{1F44D}\u{1F3FD}", count: 11),
+        ]
+        for text in texts {
+            let chunks = EventPlanner.typeChunks(text)
+            #expect(chunks.allSatisfy { !$0.isEmpty && $0.utf16.count <= EventPlanner.typeChunk }, "\(text.debugDescription)")
+            // nothing added, dropped or reordered
+            #expect(chunks.flatMap { Array($0.unicodeScalars) } == Array(text.unicodeScalars), "\(text.debugDescription)")
+        }
+        #expect(EventPlanner.typeChunks(String(repeating: family, count: 5)).map(\.utf16.count) == [11, 11, 11, 11, 11])
+        #expect(EventPlanner.typeChunks(String(repeating: "x", count: 19) + "\u{1F600}y").map(\.utf16.count) == [19, 3])
+        #expect(EventPlanner.typeChunks(stacked).map(\.utf16.count) == [20, 12])
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))

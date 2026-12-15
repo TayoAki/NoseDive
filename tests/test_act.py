@@ -1,6 +1,6 @@
 import asyncio
 
-from freefall.act.events import HeldState, plan_events, release_all
+from freefall.act.events import TYPE_CHUNK, HeldState, plan_events, release_all, type_chunks
 from freefall.act.executor import Executor
 from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
 from freefall.act.keys import KEY_CODES, MODIFIER_FLAGS, parse_combo
@@ -114,6 +114,28 @@ def test_type_chunks_and_scroll_direction():
     sc = plan("scroll 10 10 0 400")[1]
     assert sc.kind == "scroll" and sc.dy < 0  # positive DY = scroll down = negative wheel
     assert plan("scroll 10 10 0 -5")[1].dy == 1
+
+
+def test_no_type_event_is_empty_or_overfull():
+    """One keyboard event carries 20 UTF-16 units. An emoji is two units, so
+    counting characters used to send 40 and the event dropped its tail."""
+    def units(text):
+        return len(text.encode("utf-16-le")) // 2
+
+    family = "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466"  # one visible character, 11 units
+    stacked = "a" + "\u0301" * 30 + "b"  # one visible character longer than an event
+    texts = ["hello", "x" * 19 + "\U0001F600y", "\U0001F600" * 25, family * 5, stacked,
+             "\U0001F1EB\U0001F1F7" * 6, "\U0001F44D\U0001F3FD" * 11, "e\u0301" * 30]
+    for text in texts:
+        chunks = type_chunks(text)
+        assert all(0 < units(c) <= TYPE_CHUNK for c in chunks), text
+        assert "".join(chunks) == text  # nothing added, dropped or reordered
+    assert [units(c) for c in type_chunks("\U0001F600" * 25)] == [20, 20, 10]
+    assert [units(c) for c in type_chunks(family * 5)] == [11] * 5  # a family emoji is never cut in two
+    assert [units(c) for c in type_chunks("x" * 19 + "\U0001F600y")] == [19, 3]
+    assert [units(c) for c in type_chunks(stacked)] == [20, 12]
+    assert type_chunks("") == []
+    assert [e.text for e in plan('type "' + "\U0001F600" * 11 + '"')] == ["\U0001F600" * 10, "\U0001F600"]
 
 
 def test_drag_has_down_moves_up():

@@ -208,7 +208,6 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
 
 
 # ----------------------------------------------------- how a run ends, and what it leaves
-import json  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 from io import BytesIO  # noqa: E402
@@ -330,7 +329,7 @@ def test_a_command_cleared_on_the_old_screen_is_judged_again_on_the_new_one():
                     line = text.splitlines()[0].removeprefix("Proposed action: ")
                     judged.append((line, images[0].seq))
                     # On the new screen the second click lands on something dangerous.
-                    out.append(Answer(q.name, q.kind, score=4.0 if images[0].seq == NEW and line == "click 640 400" else 0.0))
+                    out.append(Answer(q.name, q.kind, score=4.0 if images[0].seq == NEW and line == "click 640 400 left" else 0.0))
                 else:
                     out.append(Answer(q.name, q.kind, probability=0.9))
             return out
@@ -350,7 +349,7 @@ def test_a_command_cleared_on_the_old_screen_is_judged_again_on_the_new_one():
     backend.post = post
     asyncio.run(brain.run("tidy up"))
     assert brain.ring.newest().seq == NEW
-    assert [seq for line, seq in judged if line == "click 640 400"] == [OLD, NEW]  # scored while streaming, then again
+    assert [seq for line, seq in judged if line == "click 640 400 left"] == [OLD, NEW]  # scored while streaming, then again
     clicks = [e for e in backend.posted if e.kind == "mouse_down"]
     assert len(clicks) == 1  # the first click ran; the second was refused on the new screen
 
@@ -377,3 +376,40 @@ def test_once_keys_are_released_the_gate_stops_treating_them_as_held():
     assert brain.executor.held.describe() == "none"
     verdict = asyncio.run(brain.gate.check(parse_line("click 10 10", width=1280, height=831)))
     assert verdict.action == "allow"  # was: confirm, "held input: shift"
+
+
+def test_a_rejected_line_ends_the_turn_so_nothing_after_it_runs():
+    """The lines after a rejected one were written as if it had run. Pressing
+    Return after a `type` that never happened submits whatever was there before."""
+    scripts = ['click 10 10\ntype the invoice number\npress return\ndone "sent"\n', 'done "stopped to re-plan"\n']
+    brain, provider, backend, _ = make(scripts)
+    result = asyncio.run(brain.run("fill in the form"))
+    assert [t.command for t in result.timings] == ["click 10 10", 'done "stopped to re-plan"']
+    assert not [e for e in backend.posted if e.kind in ("key_down", "unicode")]  # no Return, no typing
+    assert result.status == "done" and result.summary == "stopped to re-plan" and result.turns == 2
+    told = provider.calls[1]["messages"][1].content
+    assert "rejected 'type the invoice number'" in told and "Nothing after that line was run" in told
+    assert "no valid command lines" not in told  # the planner is told once, and told the real reason
+
+
+def test_prose_between_commands_does_not_end_the_turn():
+    scripts = ['Click the first field.\nclick 10 10\nThen confirm.\npress return\ndone "ok"\n']
+    brain, provider, backend, _ = make(scripts)
+    result = asyncio.run(brain.run("t"))
+    assert [t.command for t in result.timings] == ["click 10 10", "press return", 'done "ok"']
+    assert result.status == "done" and result.turns == 1
+
+
+def test_the_risk_checker_reads_the_command_that_will_run_not_its_spelling():
+    seen = []
+
+    class Checker(FakeDecider):
+        async def decide(self, questions, *, text="", images=(), state=None):
+            seen.extend(line.removeprefix("Proposed action: ") for line in text.splitlines()[:1] if questions[0].name == "risk")
+            return await super().decide(questions, text=text, images=images, state=state)
+
+    brain, provider, backend, _ = make(['- click(10, 10)\ntype “q3 report”\ndone "ok"\n'],
+                                       decider=Checker({"risk": 0, "step_done": 0.9}))
+    result = asyncio.run(brain.run("t"))
+    assert result.status == "done"
+    assert seen == ["click 10 10 left", 'type "q3 report"']

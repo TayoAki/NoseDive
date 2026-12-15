@@ -522,16 +522,23 @@ class Brain:
         text_parts: list[str] = []
         timing_obj = None
 
+        refused = False
+
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds
+            nonlocal n_cmds, refused
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if refused:
+                    return
                 if isinstance(p, Rejected):
-                    self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                    # The lines after it were written as if it had run. Running
+                    # them anyway would act on a screen the planner never planned for.
+                    refused = True
+                    self.print(f"rejected: {p.raw!r} ({p.reason}); the rest of this turn is dropped")
+                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}. Nothing after that line was run.")
                     self._log("rejected", raw=p.raw, reason=p.reason)
-                    continue
+                    return
                 n_cmds += 1
                 self._turn_commands = n_cmds
                 t = ActionTiming(
@@ -562,6 +569,9 @@ class Brain:
                 if "\n" in chunk:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
+                    if refused:
+                        stopped = True  # stop reading the model: this turn is over
+                        break
                     line_start = now if parser.buffer.strip() else None
                 else:
                     parser.feed(chunk)
@@ -602,7 +612,7 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not refused:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")

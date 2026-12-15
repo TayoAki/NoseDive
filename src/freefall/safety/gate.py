@@ -122,7 +122,7 @@ class SafetyGate:
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
         """(normalized risk, ms, who answered). The risk is None when nobody could judge the command."""
         question = q.risk(self.levels)
-        text = f"Proposed action: {cmd.raw}\n{context}".strip()
+        text = f"Proposed action: {cmd.canonical}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         score: float | None = None
@@ -196,7 +196,7 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {cmd.raw}  ({verdict.reason}). Run it? [y/N] "
+    prompt = f"\n[confirm] {cmd.canonical}  ({verdict.reason}). Run it? [y/N] "
     try:
         answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
     except Exception:

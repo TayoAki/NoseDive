@@ -14,7 +14,7 @@ import math
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
-from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
+from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS, key_word
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -269,7 +269,7 @@ def action_to_lines(
         norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
         if norm is None:
             return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"press {norm}"]
+        return [f"press {key_word(norm)}"]
 
     if action in {"hotkey", "key_combination"}:
         raw_keys = data.get("keys")
@@ -287,21 +287,21 @@ def action_to_lines(
             if norm is None:
                 return [_unsupported_say(action, data, f"unknown key {p!r} in {raw_keys!r}")]
             normalized.append(norm)
-        return [f"press {'+'.join(normalized)}"]
+        return [f"press {'+'.join(key_word(k) for k in normalized)}"]
 
     if action == "key_down":
         raw_key = data.get("key")
         norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
         if norm is None:
             return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"hold {norm}"]
+        return [f"hold {key_word(norm)}"]
 
     if action == "key_up":
         raw_key = data.get("key")
         norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
         if norm is None:
             return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"release {norm}"]
+        return [f"release {key_word(norm)}"]
 
     if action in {"wait", "wait_5_seconds"}:
         raw_sec = 5 if action == "wait_5_seconds" else data.get("seconds", 1)

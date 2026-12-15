@@ -2,6 +2,7 @@
 what live mode would post."""
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 
 from ..commands import Command
@@ -69,6 +70,51 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
+def _utf16_units(text: str) -> int:
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
+
+
+def _continues(ch: str, before: str) -> bool:
+    """True when `ch` belongs to the visible character that ends with `before`:
+    a combining mark, a variation selector, a skin tone, either side of a
+    zero-width joiner, or the second half of a flag."""
+    o = ord(ch)
+    if o == 0x200D or before[-1] == "\u200d" or 0xFE00 <= o <= 0xFE0F or 0x1F3FB <= o <= 0x1F3FF:
+        return True
+    if 0x1F1E6 <= o <= 0x1F1FF:  # regional indicators pair up into one flag
+        return len(before) == 1 and 0x1F1E6 <= ord(before) <= 0x1F1FF
+    return unicodedata.combining(ch) != 0
+
+
+def type_chunks(text: str, limit: int = TYPE_CHUNK) -> list[str]:
+    """Split text into pieces one keyboard event can carry: at most `limit`
+    UTF-16 units each. An emoji outside the BMP is two units, so counting
+    characters would overfill the event and the tail would be dropped. A
+    visible character (an emoji sequence, a letter with its accents) is kept in
+    one piece when it fits in one."""
+    clusters: list[str] = []
+    for ch in text:
+        if clusters and _continues(ch, clusters[-1]):
+            clusters[-1] += ch
+        else:
+            clusters.append(ch)
+    chunks: list[str] = []
+    current, units = "", 0
+    for cluster in clusters:
+        size = _utf16_units(cluster)
+        # A cluster longer than one event is cut between code points instead.
+        for piece in ([cluster] if size <= limit else list(cluster)):
+            n = _utf16_units(piece)
+            if units + n > limit:
+                chunks.append(current)
+                current, units = "", 0
+            current += piece
+            units += n
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
@@ -117,11 +163,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return [OSEvent("mouse_move", x, y, flags=f), OSEvent("scroll", x, y, dx=lines_x, dy=lines_y, flags=f)]
 
     if v == "type":
-        text = a["text"]
-        evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
-        return evs
+        return [OSEvent("unicode", text=chunk, flags=f) for chunk in type_chunks(a["text"])]
 
     if v == "press":
         keys = a["keys"]

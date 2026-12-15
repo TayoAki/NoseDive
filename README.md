@@ -303,6 +303,8 @@ point "Click the \"Apply\" button"   (pointer lane, when configured)
 
 Coordinates are screenshot pixels; the executor maps them to screen points.
 
+A line that starts with a verb but is not exactly one command is rejected: the planner is told why, and nothing after that line runs in that turn. Text is always quoted and a command takes its own arguments and nothing else, so `press enter to submit the form` is refused instead of pressing Return. The client is sent a line built from the command the safety gate judged, never the model's spelling of it. [`contract/commands.json`](contract/commands.json) lists the lines the Python and Swift parsers must read the same way; both test suites run it.
+
 ## Safety
 
 Freefall can see your screen and, in live mode, use your mouse and keyboard. It is built so you stay in charge:

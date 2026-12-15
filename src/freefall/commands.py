@@ -10,10 +10,24 @@ One command per line; a line is executed as soon as its newline arrives.
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
 
-Coordinates are screenshot pixels. The parser is lenient with what models
-actually write: bullets, numbering, backticks, code fences, commas between
-numbers, `click(10, 20)` and smart quotes are accepted. Prose lines that do
-not start with a verb are ignored (kept in `LineParser.prose`).
+Coordinates are screenshot pixels. Every line is one of three things:
+
+    a command   the first word is a verb and the rest fits the grammar exactly
+    rejected    the first word is a verb and the rest does not fit; the planner
+                is told why, and the lines after it in that turn do not run
+    prose       anything else; ignored (kept in `LineParser.prose`)
+
+The parser forgives how a model decorates a line: bullets, numbering,
+backticks, code fences, commas between numbers, `click(10, 20)` and curly
+quotes around text. It forgives nothing about what the line says. Text must be
+quoted, a command takes its own arguments and no others, and a line that
+starts with a verb but reads like a sentence ("press enter to submit the
+form") is rejected, never half-run. A capitalised sentence ("Press enter to
+submit the form.") is prose.
+
+The Swift client has its own copy of this grammar
+(`app/Sources/FreefallCore/Commands.swift`). `contract/commands.json` holds
+the cases the two must agree on, and both test suites run it.
 """
 from __future__ import annotations
 
@@ -37,6 +51,7 @@ VERB_ALIASES = {
 MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll"}
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 STRING_VERBS = {"type", "say", "done", "note", "point"}
+BUTTONS = ("left", "right", "middle")
 MAX_WAIT_MS = 10_000
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
@@ -59,6 +74,15 @@ class Command:
     def as_written(self) -> str:
         return self.source or self.raw
 
+    @property
+    def canonical(self) -> str:
+        """This command as one exact line, built from the parsed arguments.
+
+        It is what the client runs, what the risk checker reads and what a
+        confirmation shows, so none of them depends on how the line was spelled.
+        """
+        return format_command(self)
+
 
 @dataclass
 class Rejected:
@@ -69,50 +93,72 @@ class Rejected:
 
 Parsed = Union[Command, Rejected]
 
-_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
-_NUM = r"-?\d+(?:\.\d+)?"
-_SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_PREFIX = re.compile(r"(?:[-*•>]+[ \t]*|[0-9]+[.)][ \t]+|`+)")
+_CALL = re.compile(r"([A-Za-z_]+)\((.*)\)[ \t]*;?", re.S)
+_VERB = re.compile(r"[A-Za-z_]+")
+_NUM = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")  # ASCII digits only, like the Swift parser
+_SEPARATORS = re.compile(r"[ \t,]+")
+_PLUS = re.compile(r"[ \t]*\+[ \t]*")
+# A quoted argument opens and closes with quotes of one family. Curly quotes
+# only ever delimit: inside the text they stay as written.
+_QUOTE_FAMILIES = ('"“”„', "'‘’")
+_ESCAPES = {"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}
+# Keys whose own character the line grammar would swallow, spelled by name.
+_KEY_WORDS = {"`": "backtick", ",": "comma"}
 
 
-def _unquote(text: str) -> str:
-    s = text.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        s = s[1:-1]
-        out, i = [], 0
-        while i < len(s):
-            ch = s[i]
-            if ch == "\\" and i + 1 < len(s):
-                nxt = s[i + 1]
-                out.append({"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}.get(nxt, "\\" + nxt))
-                i += 2
-                continue
-            out.append(ch)
-            i += 1
-        return "".join(out)
-    return s
+def _unescape(inner: str) -> str:
+    out, i = [], 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner):
+            nxt = inner[i + 1]
+            out.append(_ESCAPES.get(nxt, "\\" + nxt))
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _quoted(text: str) -> str | None:
+    """The inside of one quoted argument with escapes resolved; None when
+    `text` is not exactly one quoted string."""
+    if len(text) >= 2:
+        for family in _QUOTE_FAMILIES:
+            if text[0] in family and text[-1] in family:
+                return _unescape(text[1:-1])
+    return None
+
+
+def quote(text: str) -> str:
+    """`text` as one double-quoted argument that `parse_line` reads back exactly."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
 
 
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
+    s = line.strip()
+    if prefix := _PREFIX.match(s):  # one bullet, "1." / "1)", or opening backticks
+        s = s[prefix.end():]
     s = s.rstrip("`").strip()
-    # click(10, 20) / click 10,20 -> click 10 20
-    s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
-    return s
+    # click(10, 20) -> click 10, 20
+    call = _CALL.fullmatch(s)
+    return f"{call.group(1)} {call.group(2)}" if call else s
 
 
-def _nums(tokens: list[str], n: int) -> list[int] | None:
-    if len(tokens) < n:
+def _number(token: str) -> int | None:
+    """One whole value (pixels, milliseconds) from one token, or None."""
+    if not _NUM.fullmatch(token):
         return None
-    out = []
-    for t in tokens[:n]:
-        if not re.fullmatch(_NUM, t):
-            return None
-        value = float(t)
-        if not -(2**31) <= value <= 2**31 - 1:
-            return None
-        out.append(round(value))
-    return out
+    value = float(token)
+    if not -(2**31) <= value <= 2**31 - 1:
+        return None
+    return round(value)
+
+
+def _fraction(x: str, y: str) -> bool:
+    """True when a point is written as a 0-1 fraction of the screen ("0.52 0.31")."""
+    return ("." in x or "." in y) and 0 <= float(x) <= 1 and 0 <= float(y) <= 1
 
 
 def parse_line(line: str, *, width: int | None = None, height: int | None = None, index: int = 0) -> Parsed | None:
@@ -120,21 +166,27 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
         return None
-    m = re.match(r"([A-Za-z_]+)\b(.*)$", s)
+    m = _VERB.match(s)
     if not m:
         return None
-    verb = m.group(1).lower()
-    rest = m.group(2).strip()
-    verb_raw = verb
-    verb = VERB_ALIASES.get(verb, verb)
+    word, after = m.group(), s[m.end():]
+    if after[:1].isalnum():
+        return None  # "click1 2", "typeé": the first word is not a verb
+    verb = VERB_ALIASES.get(word.lower(), word.lower())
     if verb not in VERBS:
         return None
-    # A capitalised prose sentence like "Move the mouse to..." has no numbers;
-    # treat verb lines that clearly aren't commands as prose, not errors.
+    rest = after.strip()
     raw = s
+    sentence = word[0].isupper()
 
     def bad(reason: str) -> Rejected:
         return Rejected(raw=raw, reason=reason, index=index)
+
+    def misshapen(reason: str, attempt: bool = False) -> Rejected | None:
+        """The arguments are not this verb's. A capitalised line is a sentence that
+        happens to start with a verb, unless its arguments start like a command's
+        (`attempt`); every other line is a command gone wrong."""
+        return bad(reason) if attempt or not sentence else None
 
     def in_bounds(x: int, y: int) -> bool:
         if width is None or height is None:
@@ -142,13 +194,14 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return 0 <= x < width and 0 <= y < height
 
     if verb in STRING_VERBS:
-        quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
-        if not quoted and m.group(1)[0].isupper():
-            return None  # "Type the query into..." is prose, not a command
-        if rest.startswith(":"):
-            rest = rest[1:].strip()
-        text = _unquote(rest)
-        if verb in {"type"} and not text:
+        arg = rest[1:].strip() if rest.startswith(":") else rest
+        if not arg and verb == "done":
+            return None if sentence else Command(verb, {"text": ""}, raw, index)  # a bare "done" ends the task
+        text = _quoted(arg)
+        if text is None:
+            opened = arg[:1] != "" and any(arg[0] in family for family in _QUOTE_FAMILIES)
+            return misshapen(f'{verb} needs its text in quotes: {verb} "..."', attempt=opened)
+        if verb == "type" and not text:
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
@@ -156,107 +209,131 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         return Command(verb, {"text": text}, raw, index)
 
-    tokens = [t for t in re.split(r"[\s,]+", rest) if t]
+    tokens = [t for t in _SEPARATORS.split(rest) if t]
+    numeric = bool(tokens) and _NUM.fullmatch(tokens[0]) is not None
 
-    if verb in {"move", "double"}:
-        xy = _nums(tokens, 2)
-        if xy is None:
-            return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
-        if not in_bounds(*xy):
-            return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+    def numbers(n: int) -> list[int] | None:
+        values = [_number(t) for t in tokens[:n]]
+        return None if len(values) < n or None in values else values  # type: ignore[return-value]
 
-    if verb == "click":
-        xy = _nums(tokens, 2)
+    def only(n: int, usage: str) -> Rejected | None:
+        """Refuse anything written after the `n` arguments a verb takes."""
+        return bad(f"{verb} takes {usage} and nothing else (found '{tokens[n]}')") if len(tokens) > n else None
+
+    def off_screen(i: int, name: str = "point") -> Rejected | None:
+        """Refuse the point at tokens[i], tokens[i + 1] when it is not a pixel inside the screenshot."""
+        if _fraction(tokens[i], tokens[i + 1]):
+            return bad(f"{name} {tokens[i]},{tokens[i + 1]} is a fraction of the screen; write screenshot pixels")
+        x, y = _number(tokens[i]), _number(tokens[i + 1])
+        return None if in_bounds(x, y) else bad(f"{name} {x},{y} outside screenshot")  # type: ignore[arg-type]
+
+    if verb in {"move", "double", "click"}:
+        xy = numbers(2)
         if xy is None:
-            return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
-        if not in_bounds(*xy):
-            return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
+            return misshapen(f"{verb} needs X Y", attempt=numeric)
+        if refused := (only(2, "X Y") if verb != "click" else None) or off_screen(0):
+            return refused
+        if verb != "click":
+            return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+        button = "right" if word.lower() in {"rightclick", "right_click"} else "left"
         count = 1
         for t in tokens[2:]:
             tl = t.lower()
-            if tl in {"left", "right", "middle"}:
+            if tl in BUTTONS:
                 button = tl
-            elif re.fullmatch(r"x[1-3]", tl):
-                count = int(tl[1:])
+            elif re.fullmatch(r"x[0-9]+", tl):
+                count = int(tl[1:]) if len(tl) == 2 else 0
             else:
-                return bad(f"unknown click option {t!r}")
+                return bad(f"unknown click option '{t}'")
         if not 1 <= count <= 3:
             return bad("click count must be 1-3")
         return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
 
     if verb == "drag":
-        v = _nums(tokens, 4)
+        v = numbers(4)
         if v is None:
-            return bad("drag needs X1 Y1 X2 Y2")
-        if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
-            return bad("drag point outside screenshot")
+            return misshapen("drag needs X1 Y1 X2 Y2", attempt=numeric)
+        if refused := only(4, "X1 Y1 X2 Y2") or off_screen(0, "drag point") or off_screen(2, "drag point"):
+            return refused
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
 
     if verb == "scroll":
-        v = _nums(tokens, 4)
+        v = numbers(4)
         if v is None:
-            return bad("scroll needs X Y DX DY")
-        if not in_bounds(v[0], v[1]):
-            return bad("scroll point outside screenshot")
+            return misshapen("scroll needs X Y DX DY", attempt=numeric)
+        if refused := only(4, "X Y DX DY") or off_screen(0, "scroll point"):
+            return refused
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
 
     if verb == "inspect":
-        v = _nums(tokens, 4)
+        v = numbers(4)
         if v is None:
-            return bad("inspect needs X Y W H")
+            return misshapen("inspect needs X Y W H", attempt=numeric)
+        if refused := only(4, "X Y W H") or off_screen(0, "inspect point"):
+            return refused
         if v[2] <= 0 or v[3] <= 0:
             return bad("inspect needs positive W H")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
-        if not tokens:
-            return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        if not rest:
+            return misshapen("press needs KEY[+KEY]")
+        combo_text = _PLUS.sub("+", rest)
+        if " " in combo_text or "\t" in combo_text:
+            return misshapen("press takes one key, or keys joined with +: press cmd+a")
+        combo = parse_combo(combo_text)
         if combo is None:
-            return bad(f"unknown key in {rest!r}")
+            return bad(f"unknown key in '{rest}'")
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:
         if not tokens:
-            return bad(f"{verb} needs KEY")
+            return misshapen(f"{verb} needs KEY")
         if tokens[0].lower() == "mouse":
             # hold mouse [left|right|middle] / release mouse: press or release a
             # button at the current pointer (pair with move for drags).
+            if len(tokens) > 2:
+                return misshapen(f"{verb} mouse takes one button and nothing else (found '{tokens[2]}')")
             button = tokens[1].lower() if len(tokens) > 1 else "left"
-            if button not in {"left", "right", "middle"}:
-                return bad(f"unknown mouse button {tokens[1]!r}")
+            if button not in BUTTONS:
+                return bad(f"unknown mouse button '{tokens[1]}'")
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
+        if len(tokens) > 1:
+            return misshapen(f"{verb} takes one key and nothing else (found '{tokens[1]}')")
+        if verb == "release" and tokens[0].lower() == "all":
+            return Command("release", {"key": "all"}, raw, index)
         key = normalize_key(tokens[0])
         if key is None:
-            if verb == "release" and tokens[0].lower() == "all":
-                return Command("release", {"key": "all"}, raw, index)
-            return bad(f"unknown key {tokens[0]!r}")
+            return bad(f"unknown key '{tokens[0]}'")
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":
-        v = _nums(tokens, 1)
+        v = numbers(1)
         if v is None:
-            return bad("wait needs MS")
+            return misshapen("wait needs MS", attempt=numeric)
+        extra = tokens[2:] if len(tokens) > 1 and tokens[1].lower() == "ms" else tokens[1:]
+        if extra:
+            return bad(f"wait takes MS and nothing else (found '{extra[0]}')")
         if not 0 <= v[0] <= MAX_WAIT_MS:
             return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
         return Command("wait", {"ms": v[0]}, raw, index)
 
     if verb == "task":
-        sub, _, tail = rest.partition(" ")
-        sub = sub.lower()
+        parts = re.split(r"[ \t]+", rest, maxsplit=1)
+        sub, tail = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
         if sub == "add":
-            text = _unquote(tail)
+            text = _quoted(tail)
+            if text is None:
+                return bad('task add needs its text in quotes: task add "..."')
             if not text:
                 return bad("task add needs text")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
-            tid = tail.strip().strip('"')
+            tid = tail.strip('"')
             if not re.fullmatch(r"[0-9]{1,18}", tid):
                 return bad(f"task {sub} needs a numeric ID")
             return Command("task", {"op": sub, "id": int(tid)}, raw, index)
-        return bad("task needs add|activate|done")
+        return misshapen("task needs add|activate|done")
 
     return None
 
@@ -284,20 +361,40 @@ def grid_len_to_px(value: int, size: int) -> int:
     return max(1, round(max(0, min(GRID, value)) / GRID * size))
 
 
+def key_word(key: str) -> str:
+    """How to write a key in a command line. A backtick or a comma written as
+    itself would be read as decoration or as a separator, so those go by name."""
+    return _KEY_WORDS.get(key, key)
+
+
 def format_command(cmd: Command) -> str:
-    """Canonical line for a pointer command (used after a coordinate change)."""
+    """The canonical line for a command: `parse_line` reads it back to the same
+    arguments, and so does the Swift parser."""
     a = cmd.args
-    if cmd.verb in {"move", "double"}:
-        return f"{cmd.verb} {a['x']} {a['y']}"
-    if cmd.verb == "click":
+    v = cmd.verb
+    if v in {"move", "double"}:
+        return f"{v} {a['x']} {a['y']}"
+    if v == "click":
         tail = f" {a['button']}" + (f" x{a['count']}" if a["count"] > 1 else "")
         return f"click {a['x']} {a['y']}{tail}"
-    if cmd.verb == "drag":
+    if v == "drag":
         return f"drag {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
-    if cmd.verb == "scroll":
+    if v == "scroll":
         return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
-    if cmd.verb == "inspect":
+    if v == "inspect":
         return f"inspect {a['x']} {a['y']} {a['w']} {a['h']}"
+    if v in STRING_VERBS:
+        return f"{v} {quote(a['text'])}"
+    if v == "press":
+        return "press " + "+".join(key_word(k) for k in a["keys"])
+    if v in {"hold", "release"}:
+        if a["key"] == "mouse":
+            return f"hold mouse {a['button']}" if v == "hold" else "release mouse"
+        return f"{v} {key_word(a['key'])}"
+    if v == "wait":
+        return f"wait {a['ms']}"
+    if v == "task":
+        return f"task add {quote(a['text'])}" if a["op"] == "add" else f"task {a['op']} {a['id']}"
     return cmd.raw
 
 

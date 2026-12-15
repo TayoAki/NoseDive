@@ -76,6 +76,25 @@ import Testing
         #expect(rejected(#"type """#) == "type needs text")
     }
 
+    // The grammar itself is pinned by contract/commands.json (ContractTests), which the
+    // Python parser runs too. These are the cases that file cannot say in one line.
+    @Test func typedTextLengthCountsScalars() {
+        let limit = CommandParser.maxTypeChars
+        #expect(cmd("type \"" + String(repeating: "x", count: limit) + "\"") != nil)
+        #expect(rejected("type \"" + String(repeating: "x", count: limit + 1) + "\"") == "type text longer than 2000 chars")
+        // "e" + a combining accent is one Character and two scalars. The brain counts
+        // code points, so this side must too, or the two disagree near the limit.
+        let accented = String(repeating: "e\u{0301}", count: limit / 2)
+        #expect(cmd("type \"\(accented)\"") == .type(text: accented))
+        #expect(rejected("type \"\(accented)e\u{0301}\"") == "type text longer than 2000 chars")
+    }
+
+    @Test func aQuoteWithACombiningMarkIsStillAQuote() {
+        // One Character to Swift, two code points to Python: the text is the mark and "x".
+        #expect(cmd("type \"\u{0301}x\"") == .type(text: "\u{0301}x"))
+        #expect(cmd("say \"x\u{0301}\"") == .say(text: "x\u{0301}"))
+    }
+
     @Test func streamingLineParser() {
         var p = LineParser(width: 1280, height: 800)
         var got: [Command] = []

@@ -80,6 +80,33 @@ public enum EventPlanner {
 
     public enum PlanError: Error, Equatable { case noMapping }
 
+    /// Split text into pieces one keyboard event can carry: at most `typeChunk`
+    /// UTF-16 units each, and never an empty one. A Character (an emoji
+    /// sequence, a letter with its accents) stays in one piece when it fits in
+    /// one; a longer one is cut between scalars, since an overfull event would
+    /// drop its tail.
+    public static func typeChunks(_ text: String) -> [String] {
+        var chunks: [String] = []
+        var current = String.UnicodeScalarView()
+        var units = 0
+        for ch in text {
+            let whole = ch.utf16.count <= typeChunk
+            let pieces: [[Unicode.Scalar]] = whole ? [Array(ch.unicodeScalars)] : ch.unicodeScalars.map { [$0] }
+            for piece in pieces {
+                let n = piece.reduce(0) { $0 + $1.utf16.count }
+                if units + n > typeChunk {
+                    chunks.append(String(current))
+                    current = String.UnicodeScalarView()
+                    units = 0
+                }
+                current.append(contentsOf: piece)
+                units += n
+            }
+        }
+        if !current.isEmpty { chunks.append(String(current)) }
+        return chunks
+    }
+
     /// Translate one command into OS events. Mutates `held` for hold/release.
     public static func plan(_ cmd: Command, mapping: Mapping?, held: inout HeldState) throws -> [OSEvent] {
         let f = held.flags
@@ -124,21 +151,7 @@ public enum EventPlanner {
             }
             return [OSEvent(.mouseMove, x: gx, y: gy, flags: f), OSEvent(.scroll, x: gx, y: gy, flags: f, dx: lines(dx), dy: lines(dy))]
         case .type(let text):
-            var evs: [OSEvent] = []
-            var chunk = ""
-            var units = 0
-            for ch in text {
-                let u = ch.utf16.count
-                if units + u > typeChunk {
-                    evs.append(OSEvent(.unicode, flags: f, text: chunk))
-                    chunk = ""
-                    units = 0
-                }
-                chunk.append(ch)
-                units += u
-            }
-            if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
-            return evs
+            return typeChunks(text).map { OSEvent(.unicode, flags: f, text: $0) }
         case .press(let keys):
             let mods = keys.filter(Keys.isModifier)
             let mains = keys.filter { !Keys.isModifier($0) }

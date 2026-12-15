@@ -26,6 +26,7 @@ done "summary"            (the whole task is complete)
 
 How to work:
 - Start with the single most useful command immediately; speed matters.
+- Write each command exactly as listed: text always inside double quotes (write \\" for a quote inside it), nothing after a command's own arguments. A line that is not a valid command is rejected, and nothing after it in that reply runs.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.

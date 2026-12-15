@@ -155,6 +155,37 @@ def test_a_held_mouse_button_reported_by_the_client_does_not_fail_the_task(monke
 
 
 # ------------------------------------------------------------------- live mode
+def test_the_client_is_sent_the_command_that_was_judged_not_its_spelling():
+    """The client parses each line again and runs what it reads. It is sent a line
+    built from the command the gate judged, so decoration and odd spelling stop here."""
+    written = ["- click(10, 20)", "type “it’s here”", "press cmd + ,", "`hold mouse`", "release mouse right"]
+
+    async def run():
+        async with client("background") as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=written))
+            sent, asked = [], []
+            async with asyncio.timeout(5):
+                while not work.done():
+                    try:
+                        event = json.loads(await asyncio.wait_for(ws.recv(), 0.2))
+                    except TimeoutError:
+                        continue
+                    data = event["data"]
+                    if event["type"] == "confirm.request":
+                        asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    elif event["type"] == "computer.commands":
+                        sent.append(data["cmds"][0]["line"])
+                        await ack(ws, data["cmds"][0])
+            return await work, sent, asked
+
+    outcomes, sent, asked = asyncio.run(run())
+    assert sent == ["click 10 20 left", 'type "it’s here"', "press cmd+comma", "hold mouse left", "release mouse"]
+    assert len(outcomes) == len(written)
+    # A person asked to confirm is shown the same line the client will run.
+    assert asked and all(summary.split(" (held")[0] in sent for summary in asked)
+
+
 def jpeg(w=1280, h=831):
     b = BytesIO()
     Image.new("RGB", (w, h), "black").save(b, "JPEG")

@@ -401,7 +401,7 @@ def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):
                 return await work, sent, safety
 
     confirmed, sent, safety = asyncio.run(run())
-    assert [(line, mode) for line, mode, _ in sent] == [("move 150 100", "background"), ("click 200 150", "background")]
+    assert [(line, mode) for line, mode, _ in sent] == [("move 150 100", "background"), ("click 200 150 left", "background")]
     assert sent[1][2]["x"] == 200 and sent[1][2]["y"] == 150  # pixels, never a grid rewrite
     assert safety == 2  # one gate per pointer line; the point line itself is never sent
     assert pointer.calls == [("Click the Search button", False)]  # live mode: no stop after press
