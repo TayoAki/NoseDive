@@ -1,10 +1,13 @@
 import asyncio
 
+import pytest
+
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
+from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
@@ -202,3 +205,175 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert len(provider.calls) == 2
     assert "not done yet" in provider.calls[1]["messages"][1].content
     assert result.status == "unverified" and "no turns left" in result.error
+
+
+# ----------------------------------------------------- how a run ends, and what it leaves
+import json  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from io import BytesIO  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+from freefall.decide.base import Answer  # noqa: E402
+from freefall.tasks import TaskStore  # noqa: E402
+from freefall.telemetry import Telemetry, read_run  # noqa: E402
+
+
+def picture(color, w=1280, h=831):
+    b = BytesIO()
+    Image.new("RGB", (w, h), color).save(b, "JPEG")
+    return b.getvalue()
+
+
+class Stalls:
+    """A planner that writes `first`, then goes quiet for `quiet_s` (a slow model call)."""
+
+    name = "stalls"
+    timing = None
+
+    def __init__(self, first, quiet_s=3.0):
+        self.first, self.quiet_s, self.calls = first, quiet_s, []
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+        self.calls.append({"messages": messages})
+        yield self.first
+        await asyncio.sleep(self.quiet_s)
+        yield 'done "never reached"\n'
+
+
+def test_a_run_closes_the_task_it_opened_so_the_next_run_starts_clean(tmp_path):
+    db = tmp_path / "tasks.sqlite"  # the CLI keeps one store across runs
+    contexts = []
+    for text in ("email the contract to legal", "open the Downloads folder"):
+        brain, provider, _, _ = make(['click 10 10\ndone "ok"\n'])
+        brain.tasks = TaskStore(db)
+        asyncio.run(brain.run(text))
+        contexts.append(provider.calls[0]["messages"][1].content)
+        brain.tasks.close()
+    assert "#1 [active] email the contract to legal" in contexts[0]
+    assert "email the contract" not in contexts[1] and "#2 [active] open the Downloads folder" in contexts[1]
+    store = TaskStore(db)
+    assert [(t.title, t.status) for t in store.list()] == [
+        ("email the contract to legal", "done"), ("open the Downloads folder", "done")]
+
+
+def test_tasks_left_open_by_an_earlier_run_can_be_closed_in_one_step(tmp_path):
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    store.add("crashed mid-run")
+    store.add("queued and forgotten")
+    assert store.close_open() == 2 and store.summary() == "none" and store.close_open() == 0
+
+
+def test_a_cancelled_run_still_releases_held_keys_and_logs_what_it_did(tmp_path):
+    brain, _, backend, _ = make("unused")
+    brain.provider = Stalls("hold shift\nclick 5 5\n")
+    brain.telemetry = Telemetry(tmp_path, brain.clock)
+
+    async def go():
+        run = asyncio.create_task(brain.run("select rows"))
+        await asyncio.sleep(0.2)
+        assert brain.executor.held.describe() == "shift"
+        run.cancel()  # what Session.stop and the task timeout do
+        await asyncio.gather(run, return_exceptions=True)
+
+    asyncio.run(go())
+    brain.telemetry.close()
+    assert brain.executor.held.describe() == "none" and brain.gate.held == set()
+    assert [e.kind for e in backend.posted][-1] == "key_up"
+    events = read_run(brain.telemetry.path)
+    assert [e["status"] for e in events if e["type"] == "run_done"] == ["stopped"]
+    assert len([e for e in events if e["type"] == "timing"]) == 2
+    assert brain.tasks.active() is None
+
+
+def test_esc_twice_releases_held_keys_at_once_and_abandons_a_slow_model_call():
+    brain, _, backend, _ = make("unused")
+    brain.provider = Stalls("hold shift\n", quiet_s=3.0)
+    released_at = []
+    original_post = backend.post
+
+    def post(event):
+        original_post(event)
+        if event.kind == "key_up":
+            released_at.append(time.monotonic())
+
+    backend.post = post
+
+    async def go():
+        started = time.monotonic()
+        # Esc twice arrives on the input tap's thread, 0.2 s in, while the model is still silent.
+        threading.Timer(0.2, lambda: brain.killswitch.trigger("Esc pressed twice")).start()
+        result = await brain.run("select rows")
+        return result, started, time.monotonic()
+
+    result, started, ended = asyncio.run(go())
+    assert result.status == "stopped" and result.summary == "Esc pressed twice"
+    assert released_at and released_at[0] - started < 0.6  # not 3 s later, when the model call would have returned
+    assert ended - started < 1.0
+    assert brain.executor.held.describe() == "none"
+
+
+def test_a_command_cleared_on_the_old_screen_is_judged_again_on_the_new_one():
+    """Line 1 changes the screen. Line 2 was scored while it streamed, against the frame
+    from the start of the turn. Before it runs it must be scored on the screen that is there now."""
+    judged = []
+    OLD, NEW = 2, 3  # frame numbers: the screen the turn started on, and the one after the first click
+
+    class Checker:
+        name = "checker"
+
+        async def decide(self, questions, *, text="", images=(), state=None):
+            out = []
+            for q in questions:
+                if q.name == "risk":
+                    line = text.splitlines()[0].removeprefix("Proposed action: ")
+                    judged.append((line, images[0].seq))
+                    # On the new screen the second click lands on something dangerous.
+                    out.append(Answer(q.name, q.kind, score=4.0 if images[0].seq == NEW and line == "click 640 400" else 0.0))
+                else:
+                    out.append(Answer(q.name, q.kind, probability=0.9))
+            return out
+
+    brain, provider, backend, _ = make('click 100 100\nclick 640 400\ndone "ok"\n', decider=Checker(),
+                                       delay=0.01, dry_run=False, replan_check=False)
+    brain.ring.push(Frame(picture("black"), 1280, 831, brain.clock.now(), display=DISPLAY))  # the frame the turn starts on
+    brain.gate.live = True  # nobody answers a confirmation, so a risky verdict means the click is not posted
+    original_post = backend.post
+
+    def post(event):
+        original_post(event)
+        if event.kind == "mouse_up" and len(brain.ring.latest(8)) < 3:
+            # the first click opened a dialog: a visibly different screen
+            brain.ring.push(Frame(picture("white"), 1280, 831, brain.clock.now(), display=DISPLAY))
+
+    backend.post = post
+    asyncio.run(brain.run("tidy up"))
+    assert brain.ring.newest().seq == NEW
+    assert [seq for line, seq in judged if line == "click 640 400"] == [OLD, NEW]  # scored while streaming, then again
+    clicks = [e for e in backend.posted if e.kind == "mouse_down"]
+    assert len(clicks) == 1  # the first click ran; the second was refused on the new screen
+
+
+@pytest.mark.parametrize("reason, told_the_user_interrupted", [("user mouse", True), ("needs_replan", False), ("command rejected", False)])
+def test_only_a_user_interrupt_is_reported_to_the_planner_as_one(reason, told_the_user_interrupted):
+    brain, provider, backend, _ = make(["click 10 10\n", 'done "ok"\n'])
+    original_post = backend.post
+
+    def post(event):
+        original_post(event)
+        if event.kind == "mouse_up":
+            brain.interrupt(reason)
+
+    backend.post = post
+    asyncio.run(brain.run("tidy up"))
+    next_turn = provider.calls[1]["messages"][1].content
+    assert ("The user interrupted" in next_turn) is told_the_user_interrupted
+
+
+def test_once_keys_are_released_the_gate_stops_treating_them_as_held():
+    brain, _, _, _ = make(["hold shift\n"], max_turns=1)
+    asyncio.run(brain.run("select rows"))  # the run ends and releases Shift
+    assert brain.executor.held.describe() == "none"
+    verdict = asyncio.run(brain.gate.check(parse_line("click 10 10", width=1280, height=831)))
+    assert verdict.action == "allow"  # was: confirm, "held input: shift"

@@ -43,6 +43,24 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
+def frames_differ(a, b, threshold: float = 1.5) -> bool:
+    """True when frame `b` shows a materially different screen from frame `a`.
+
+    The change gate's own test, applied to two encoded frames: a blinking caret or
+    a ticking clock is not a change, a dialog is. Frames that cannot be compared
+    (another size, not decodable) count as different.
+    """
+    if a is b or a.jpeg == b.jpeg:
+        return False
+    if (a.width, a.height) != (b.width, b.height):
+        return True
+    try:
+        with Image.open(io.BytesIO(a.jpeg)) as first, Image.open(io.BytesIO(b.jpeg)) as second:
+            return diff_score(thumbnail(first), thumbnail(second)) >= threshold
+    except Exception:
+        return True
+
+
 class ChangeGate:
     """Keep a frame when it differs enough from the last kept frame, or when
     `heartbeat_s` has passed so the model never works from a stale view."""

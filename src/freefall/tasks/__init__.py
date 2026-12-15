@@ -86,6 +86,17 @@ class TaskStore:
         self.log("task_done", "", task_id)
         return self.get(task_id)
 
+    def close_open(self) -> int:
+        """Mark every task that is still active or queued as done; returns how many.
+
+        For a store that outlives a run (the CLI's tasks.sqlite): whatever an earlier
+        run left open is not this run's work and must not reach its prompt."""
+        cur = self.db.execute("UPDATE tasks SET status='done', updated=? WHERE status!='done'", (time.time(),))
+        self.db.commit()
+        if cur.rowcount:
+            self.log("close_open", str(cur.rowcount))
+        return cur.rowcount
+
     def get(self, task_id: int) -> Task | None:
         r = self.db.execute("SELECT id, title, status FROM tasks WHERE id=?", (task_id,)).fetchone()
         return self._row(r) if r else None

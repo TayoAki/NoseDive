@@ -18,6 +18,7 @@ from typing import Callable, TextIO, Protocol
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.mapping import Mapping
+from ..capture.gate import frames_differ
 from ..clock import ActionTiming, SessionClock
 from ..commands import MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, parse_line
 from ..decide import base as dq
@@ -166,6 +167,8 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._turn_commands = 0  # commands parsed in the turn that is running
+        self._interrupt_reason = ""
         self.last_point = None  # PointResult of the last `point` line
 
     # ------------------------------------------------------------------ utils
@@ -174,7 +177,10 @@ class Brain:
             self.telemetry.event(type_, **fields)
 
     def interrupt(self, reason: str = "user input") -> None:
-        """Called from the input monitor (any thread) when the user takes over."""
+        """Stop the current turn. Called from the input monitor (any thread) when the
+        user takes over, and by the loop itself when the plan went stale or a command
+        was rejected. The reason decides what the planner is told next."""
+        self._interrupt_reason = reason
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -274,10 +280,18 @@ class Brain:
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
 
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
-        verdict: Verdict = await self.gate.finalize(cmd, await assessment)
+        assessed: Verdict = await assessment
+        newest = self.ring.newest()
+        if self._judged_on_a_stale_screen(assessed, frame, newest):
+            # The risk was scored while the line streamed, against the turn's frame. The
+            # screen has changed since (an earlier command opened a dialog, say), so the
+            # score describes a screen that is gone: judge again on what is there now.
+            assessed = await self.gate.assess(cmd, newest, context)
+            timing.extra["reassessed_on_seq"] = newest.seq
+        verdict: Verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
@@ -302,8 +316,20 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            self.gate.held.clear()  # a failed command released what the executor held
         self._finish_timing(timing)
         return outcome
+
+    def _judged_on_a_stale_screen(self, assessed: Verdict, frame: Frame, newest: Frame | None) -> bool:
+        """True when a risk score cleared a command on a frame that no longer shows the screen.
+
+        Only a cleared command is re-judged: a confirm or a deny is already the careful
+        answer. In dry-run nothing is posted, so there is nothing to protect."""
+        if self.cfg.dry_run or assessed.action != "allow" or assessed.risk is None:
+            return False
+        if newest is None or newest is frame or newest.seq <= frame.seq:
+            return False
+        return frames_differ(frame, newest)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> Outcome:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
@@ -507,6 +533,7 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
                 n_cmds += 1
+                self._turn_commands = n_cmds
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -663,38 +690,112 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    def _release(self) -> list[OSEvent]:
+        """Let go of everything the agent holds. The gate keeps its own record of held
+        input for its ordering rules, so it is cleared with it."""
+        released = self.executor.release_all()
+        self.gate.held.clear()
+        if released:
+            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        return released
+
+    async def _unless_killed(self, task: asyncio.Task, killed: asyncio.Event) -> bool:
+        """Wait for `task`, or for the kill switch. True when the kill switch won; the
+        task is then cancelled, so a model call that is still streaming is abandoned at
+        once instead of at its next chunk."""
+        waiter = asyncio.ensure_future(killed.wait())
+        try:
+            await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        finally:
+            waiter.cancel()
+        if task.done():
+            return False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
     async def run(self, task: str) -> RunResult:
+        """Run one task to an end state. However the run ends (done, stopped, an error,
+        cancelled from outside) nothing stays held, the clocks are logged, and a task
+        this run opened in the store is closed."""
         self.task = task
+        result = RunResult("max_turns")
+        own_task = self.tasks.add(task, activate=True) if self.tasks.active() is None else None
+        loop = asyncio.get_running_loop()
+        killed = asyncio.Event()
+
+        def stop_now() -> None:
+            killed.set()
+            self._release()  # at once: do not wait for the model or a `wait` to return
+
+        def on_kill() -> None:  # runs on the thread that saw Esc twice
+            try:
+                loop.call_soon_threadsafe(stop_now)
+            except RuntimeError:
+                pass  # the loop is gone, and with it everything that could post input
+
+        self.killswitch.subscribe(on_kill)
+        try:
+            await self._run(task, result, killed)
+        except asyncio.CancelledError:
+            result.status, result.summary = "stopped", "cancelled"
+            raise
+        finally:
+            self.killswitch.unsubscribe(on_kill)
+            await self._finish(result, own_task)
+        return result
+
+    async def _finish(self, result: RunResult, own_task) -> None:
+        # Clocks still waiting for a screen change are not worth waiting for.
+        for w in self._watchers:
+            w.cancel()
+        await asyncio.gather(*self._watchers, return_exceptions=True)
+        self._watchers = []
+        self._release()
+        result.timings = self.timings
+        for t in self.timings:
+            self._log("timing", **t.to_dict())
+        self._log("run_done", status=result.status, summary=result.summary, turns=result.turns,
+                  commands=result.commands, error=result.error)
+        if own_task is not None:
+            self.tasks.done(own_task.id)
+
+    def _stopped(self, result: RunResult) -> None:
+        result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+
+    async def _run(self, task: str, result: RunResult, killed: asyncio.Event) -> None:
         start = self.clock.now()
-        if self.tasks.active() is None:
-            self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            result.status, result.error = "error", "no frames captured (Screen Recording permission?)"
+            return
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
         else:
             await self.ground_target(task, first)
-        result = RunResult("max_turns")
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
-                result.status = "stopped"
-                result.summary = self.killswitch.reason or "stopped"
+                self._stopped(result)
                 break
             if self.clock.now() - start > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
-                released = self.executor.release_all()
-                if released:
-                    self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-                self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
-                    await asyncio.sleep(0.1)
+                self._release()
+                if self._interrupt_reason.startswith("user"):
+                    self.print("interrupted: waiting for the user to be idle for 1.5 s")
+                    while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                        await asyncio.sleep(0.1)
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
+                # A stale plan or a rejected command already told the planner why it stopped.
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
             turn += 1
+            result.turns = turn
             early = None
             if (
                 self._turn_mutated
@@ -707,33 +808,43 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            self._turn_commands = 0
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
-                    p = await early
+                    early_killed = await self._unless_killed(early, killed)
+                    p = None if early_killed else early.result()
                 except BaseException:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if early_killed or (p is not None and p >= (self.cfg.early_done_threshold or 0)):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
-                    self._log("early_done", turn=turn, p=p)
+                    result.turns = turn = turn - 1  # that planner turn was abandoned before it acted
+                    if early_killed:
+                        self._stopped(result)
+                        break
+                    self._log("early_done", turn=turn + 1, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
                     break
-                self._hold.set()
+                if self._hold is not None:
+                    self._hold.set()
                 self._hold = None
+            if await self._unless_killed(turn_task, killed):
+                result.commands += self._turn_commands
+                self._stopped(result)
+                break
             try:
-                n, stopped = await turn_task
+                n, stopped = turn_task.result()
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
             if stopped and self.killswitch.stopped:
-                result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                self._stopped(result)
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
@@ -759,20 +870,6 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-        result.turns = turn
-        # Clocks still waiting for a screen change are not worth waiting for.
-        for w in self._watchers:
-            w.cancel()
-        await asyncio.gather(*self._watchers, return_exceptions=True)
-        self._watchers = []
-        released = self.executor.release_all()
-        if released:
-            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-        result.timings = self.timings
-        for t in self.timings:
-            self._log("timing", **t.to_dict())
-        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
-        return result
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

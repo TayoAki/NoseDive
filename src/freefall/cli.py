@@ -317,6 +317,10 @@ async def _run_async(args, cfg: Config) -> int:
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       confirm=terminal_confirm, live=live)
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    # One request per process: a task an earlier run left open is not part of this one.
+    leftover = tasks.close_open()
+    if leftover:
+        out(f"closed {leftover} task(s) left open by earlier runs")
     from .act.ax import element_chain
 
     brain = Brain(
