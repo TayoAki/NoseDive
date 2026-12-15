@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .config import Config, load_config, split_spec
+from .config import Config, ignored_project_config, load_config, safety_notes, split_spec
 from .specs import effective_decider, has_key
 
 DEFAULT_PING_MODELS = {
@@ -164,10 +164,15 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     return fixes
 
 
+def _noted(note: str, label: str = "note") -> str:
+    """Warnings keep their own prefix; everything else gets `label:`."""
+    return note if note.startswith("WARNING") else f"{label}: {note}"
+
+
 def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
     _, note = effective_decider(cfg)
-    return [note] if note else []
+    return ([note] if note else []) + safety_notes(cfg)
 
 
 def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
@@ -247,7 +252,7 @@ def cmd_doctor(args) -> int:
     if point_fix:
         fixes.append(point_fix)
     for note in doctor_notes(cfg):
-        print(f"\nNote: {note}")
+        print(f"\n{_noted(note, 'Note')}")
     if not fixes:
         print("\nAll good. Try a safe dry run: freefall run --text \"open the Downloads folder\"")
     else:
@@ -283,8 +288,8 @@ async def _run_async(args, cfg: Config) -> int:
 
     provider = get_provider(cfg.provider, cfg)
     decider_spec, note = effective_decider(cfg)
-    if note:
-        out(f"note: {note}")
+    for line in ([note] if note else []) + safety_notes(cfg):
+        out(_noted(line))
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
@@ -602,7 +607,7 @@ def serve_notes(cfg: Config) -> list[str]:
         env = KEY_ENV_FOR.get(vendor, f"a {vendor} key")
         notes.append(f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you add it "
                      "(Freefall.app > Settings > Models) or pick another model")
-    return notes
+    return notes + safety_notes(cfg)
 
 
 def cmd_serve(args):
@@ -612,7 +617,7 @@ def cmd_serve(args):
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     for note in serve_notes(cfg):
-        print(f"note: {note}", flush=True)
+        print(_noted(note), flush=True)
     if cfg.pointer:
         from .point import PointerError, pointer_url
 
@@ -643,6 +648,10 @@ def cmd_mcp(args):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    ignored = ignored_project_config(getattr(args, "config", None))
+    if ignored:  # stderr: `freefall mcp` speaks its protocol on stdout
+        print(f"note: {ignored} was not loaded. A freefall.toml in the working directory is only read when you "
+              f"pass --config {ignored.name}.", file=sys.stderr)
     return int(args.func(args) or 0)
 
 

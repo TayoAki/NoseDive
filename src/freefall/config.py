@@ -1,7 +1,13 @@
 """Typed configuration from TOML + environment + CLI overrides.
 
-Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
-./freefall.toml, environment (FREEFALL_*), CLI flags.
+Lookup order (later wins): defaults, ~/.config/freefall/config.toml (or the
+file named by --config or FREEFALL_CONFIG), environment (FREEFALL_*), CLI flags.
+
+A `freefall.toml` in the working directory is NOT loaded on its own. Config
+decides where API keys and screenshots are sent and whether risk checks run,
+and the working directory is often somebody else's project (a cloned repo, or
+wherever a coding agent started `freefall mcp`). Name the file with --config
+to use it.
 
 API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
@@ -47,10 +53,11 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
 }
 
+# Files loaded without being asked for. Only the user's own config: see the module docstring.
 CONFIG_PATHS = [
     Path.home() / ".config" / "freefall" / "config.toml",
-    Path("freefall.toml"),
 ]
+PROJECT_CONFIG = Path("freefall.toml")
 
 
 @dataclass
@@ -169,8 +176,16 @@ def _coerce(current: Any, raw: str) -> Any:
     return raw
 
 
+def ignored_project_config(path: str | Path | None = None) -> Path | None:
+    """The working directory's freefall.toml when it exists and was not loaded, else None."""
+    if path or os.environ.get("FREEFALL_CONFIG"):
+        return None
+    return PROJECT_CONFIG.resolve() if PROJECT_CONFIG.is_file() else None
+
+
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
+    path = path or os.environ.get("FREEFALL_CONFIG")
     paths = [Path(path)] if path else CONFIG_PATHS
     for p in paths:
         if p.is_file():
@@ -194,3 +209,32 @@ def split_spec(spec: str) -> tuple[str, str]:
     if not sep:
         return vendor.strip().lower(), ""
     return vendor.strip().lower(), rest.strip()
+
+
+def _host(url: str) -> tuple[str, str]:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname or ""
+
+
+def safety_notes(cfg: Config) -> list[str]:
+    """Plain-words warnings for settings that weaken a safety promise or send
+    data somewhere other than the vendor's own endpoint. Entry points print
+    these at startup so a changed setting is never silent."""
+    notes = []
+    if cfg.risk_check == "off" or cfg.risk_threshold > 1.0:
+        notes.append("WARNING: risk checks are off (risk_check / risk_threshold). Only the fixed rules "
+                     "stand between the model and your Mac.")
+    for vendor in sorted(set(cfg.base_urls) | set(DEFAULT_BASE_URLS)):
+        url = cfg.base_url(vendor)
+        if not url or url == DEFAULT_BASE_URLS.get(vendor, "").rstrip("/"):
+            continue
+        scheme, host = _host(url)
+        local = host in ("localhost", "127.0.0.1", "::1")
+        if scheme == "http" and not local:
+            notes.append(f"WARNING: {vendor} requests go to {host} over plain http: the API key and "
+                         "screenshots travel unencrypted.")
+        else:
+            notes.append(f"{vendor} requests go to {host} (custom base URL), not the vendor's default.")
+    return notes
