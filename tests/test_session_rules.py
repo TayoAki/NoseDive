@@ -112,7 +112,8 @@ def test_while_lines_are_running_nothing_else_may_act(monkeypatch):
                 await s.call("run_task", text="another", mode="background")
             with pytest.raises(ValueError, match="busy"):
                 await s.call("set_mode", mode="dry-run")
-            assert (await s.live_act(["click 9 9"]))[0].startswith("busy")
+            refused = (await s.live_act(["click 9 9"]))[0]
+            assert not refused.ok and "busy" in refused.detail
             await ack(ws, command)
             assert "click 4 6 (ok)" in (await work)[0]
 

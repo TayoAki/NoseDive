@@ -6,7 +6,7 @@ from io import BytesIO
 from PIL import Image
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import Brain
+from ..brain.loop import Brain, Outcome
 from ..clock import ActionTiming
 from ..commands import MUTATING, POINTER, Command, parse_line
 from ..safety.gate import SafetyGate
@@ -165,13 +165,13 @@ class SessionBrain(Brain):
         if self.interrupted.is_set() or self.killswitch.stopped:
             if assessment:
                 assessment.cancel()
-            return
+            return Outcome(cmd.as_written, "skipped", "skipped: interrupted")
         if not s.local:
             held_from_client(self.executor, s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)
-        await super()._dispatch(cmd, timing, frame, assessment)
+        outcome = await super()._dispatch(cmd, timing, frame, assessment)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         error = timing.extra.get("error")
@@ -183,6 +183,7 @@ class SessionBrain(Brain):
                     self.killswitch.trigger("no fresh frame")
             else:
                 self.killswitch.trigger("command failed or denied")
+        return outcome
 
     async def report(self, timing):
         c = timing.clocks()
@@ -218,7 +219,11 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, intent=None):
+        """Run command lines in order and return one Outcome per line that was reached.
+        The batch stops at the first line that did not run. `intent` says what the lines
+        are for (Live passes the user's words and the label of the target); the safety
+        gate reads it in place of a planner task."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -230,12 +235,13 @@ class SessionBrain(Brain):
             for c, line in zip(commands, lines)
         ):
             raise ValueError("invalid command batch")
-        self.task = "Direct commands"
+        self.task = intent or "Direct commands"
+        outcomes = []
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
-            await self._dispatch(
+            outcomes.append(await self._dispatch(
                 cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame
-            )
-            if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
+            ))
+            if self.interrupted.is_set() or not outcomes[-1].ok:
                 break
-        return self.confirmed
+        return outcomes

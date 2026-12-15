@@ -66,6 +66,24 @@ class RunResult:
     verified_p: float | None = None  # step_done probability when the model said done
 
 
+@dataclass
+class Outcome:
+    """What happened to one command. `kind` is for code, `str()` is the line shown to
+    the model and written to the log. Callers branch on `kind`, never on the text:
+    the text contains whatever the command typed."""
+
+    line: str
+    kind: str  # ok | denied | error | skipped
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.kind == "ok"
+
+    def __str__(self) -> str:
+        return f"{self.line} ({self.detail or self.kind})"
+
+
 class Printer:
     def __init__(self, clock: SessionClock, out: TextIO | None = None):
         self.clock = clock
@@ -232,17 +250,19 @@ class Brain:
         self.print(f"target -> {answers[0].choice}{where}")
 
     # ---------------------------------------------------------------- dispatch
-    async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
+    def _record(self, outcome: Outcome) -> Outcome:
+        self.confirmed.append(str(outcome))
+        return outcome
+
+    async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> Outcome:
         if self.killswitch.stopped or self.interrupted.is_set():
-            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
             if assessment is not None:
                 assessment.cancel()
-            return
+            return self._record(Outcome(cmd.as_written, "skipped", "skipped: interrupted"))
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
-            await self._point(cmd, timing, frame)
-            return
+            return await self._point(cmd, timing, frame)
         if cmd.verb == "note":
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
@@ -265,10 +285,9 @@ class Brain:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
             timing.dispatched_t = self.clock.now()
-            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
-            return
+            return self._record(Outcome(cmd.as_written, "denied", f"denied: {verdict.reason}"))
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
@@ -278,24 +297,24 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
-        self.confirmed.append(f"{cmd.as_written} ({status})")
+        outcome = self._record(Outcome(cmd.as_written, "error" if res.error else "ok", status))
         self._report(cmd, res.events, verdict, timing)
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
         self._finish_timing(timing)
+        return outcome
 
-    async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+    async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> Outcome:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
         timing.extra["verdict"] = "allow"
         if self.pointer is None:
             timing.dispatched_t = self.clock.now()
             timing.extra["error"] = "no_pointer"
-            self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
             self.feedback.append("point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
                                  "Use click/move/scroll lines instead.")
             self._finish_timing(timing)
-            return
+            return self._record(Outcome(cmd.raw, "error", "error: no pointer lane"))
         sub_index = 0
 
         async def dispatch(line: str) -> bool:
@@ -326,7 +345,7 @@ class Brain:
         timing.dispatched_t = self.clock.now()
         summary = result.summary()
         self.print(f"  {summary}")
-        self.confirmed.append(f"{cmd.raw} ({summary})")
+        outcome = self._record(Outcome(cmd.raw, "ok" if result.status in ("done", "pressed") else "error", summary))
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
         if result.status in ("error", "stopped"):
@@ -336,6 +355,7 @@ class Brain:
                   setup_ms=round(result.setup_ms, 1), first_press_ms=result.first_press_ms, lines=result.lines)
         self.last_point = result
         self._finish_timing(timing)
+        return outcome
 
     def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
         gate = verdict.action

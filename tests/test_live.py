@@ -235,7 +235,7 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
 
     out = asyncio.run(run())
     assert out["dry"] and not out["bg_no_target"] and out["bg_target"] and not out["drive_target"]
-    assert out["live_act_no_target"][0].startswith("denied")
+    assert out["live_act_no_target"][0].kind == "denied"
 
 
 def test_grounder_follows_the_provider_coordinate_space():
@@ -272,3 +272,120 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+# ---------------------------------------------------------------- act outcomes
+def live_agent(session=None):
+    """Start Live on a local dry-run session; returns (session, agent)."""
+    async def start():
+        s = session or local_session()[0]
+        await s.live_start()
+        return s, s.live
+
+    return start()
+
+
+def test_what_the_user_asked_to_type_cannot_make_a_successful_act_look_failed():
+    async def run():
+        s, a = await live_agent()
+        results = [await a.tool_act([f'type "{text}"', "press tab"])
+                   for text in ("I am busy tomorrow", "there was an error", "access denied again", "I skipped lunch")]
+        await s.live_stop()
+        return results
+
+    for result in asyncio.run(run()):
+        assert result["ok"] and len(result["done"]) == 2, result
+
+
+def test_more_lines_than_the_limit_are_refused_before_anything_runs():
+    async def run():
+        s, a = await live_agent()
+        result = await a.tool_act([f"wait {i}" for i in range(1, 15)])
+        await s.live_stop()
+        return result
+
+    result = asyncio.run(run())
+    assert not result["ok"] and "at most 12" in result["error"] and "done" not in result
+
+
+def test_an_at_sign_in_typed_text_is_typed_as_written():
+    async def run():
+        s, a = await live_agent()
+        before = await a.tool_act(['type "mail bob@t1.example.com"'])
+        await a.tool_find("Search button")  # t1 now exists; it must still not be read out of typed text
+        after = await a.tool_act(['type "mail bob@t1.example.com"', 'type "cc @\\"Search button\\" team"'])
+        await s.live_stop()
+        return before, after
+
+    before, after = asyncio.run(run())
+    assert before["ok"] and before["done"][0].startswith('type "mail bob@t1.example.com"')
+    assert after["ok"] and after["done"][0].startswith('type "mail bob@t1.example.com"')
+    assert "Search button" in after["done"][1]
+
+
+def test_every_point_of_a_pointer_command_must_sit_on_something_found():
+    async def run():
+        s, a = await live_agent()
+        found = await a.tool_find("Search button")
+        drag = await a.tool_act([f"drag @{found['ref']} 300 300"])
+        two_refs = await a.tool_act([f'drag @{found["ref"]} @"search field"'])
+        await s.live_stop()
+        return drag, two_refs
+
+    drag, two_refs = asyncio.run(run())
+    assert not drag["ok"] and "raw coordinates" in drag["error"]
+    assert two_refs["done"][0].startswith("drag 1200 568 1036 568")  # both refs resolved
+
+
+def test_the_safety_gate_is_told_what_a_live_click_is_for():
+    seen = []
+
+    class Recorder:
+        name = "recorder"
+
+        async def decide(self, questions, *, text="", images=(), state=None):
+            seen.append(text)
+            from freefall.decide.base import Answer
+
+            return [Answer(q.name, q.kind, probability=0.5, score=0.0) for q in questions]
+
+    async def run():
+        cfg = Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture")
+        s = Session(cfg, deciders=lambda spec, cfg: Recorder())
+        s.capabilities = {"ax.query"}
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+
+        async def ax_query():
+            return FIXTURE
+
+        s.ax_query = ax_query
+        await s.live_start()
+        from freefall.live.base import LiveEvent
+
+        model = s.live.backend
+        await model.q.put(LiveEvent("transcript_in", text="press the search button for me", final=True))
+        await model.q.put(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ['click @"Search button"']}))
+        for _ in range(100):
+            if model.results:
+                break
+            await asyncio.sleep(0.02)
+        await s.live_stop()
+        return model.results
+
+    results = asyncio.run(run())
+    assert results[0][1]["ok"], results
+    risk_text = next(t for t in seen if t.startswith("Proposed action: click 1200 568"))
+    assert "press the search button for me" in risk_text  # the user's own words
+    assert 'click @"Search button"' in risk_text  # the line as the model wrote it
+    assert "Target: " in risk_text and "Search" in risk_text.split("Target: ")[1]  # what it resolved to
+
+
+def test_check_says_so_when_no_verifier_can_look_at_the_screen():
+    async def run():
+        s, a = await live_agent()  # the offline checker cannot see
+        result = await a.tool_check("Is the second result opened?")
+        await s.live_stop()
+        return result
+
+    result = asyncio.run(run())
+    assert not result["ok"] and "no verifier" in result["error"]

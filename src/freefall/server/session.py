@@ -18,6 +18,7 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
 from ..types import Frame
+from ..brain.loop import Outcome
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, held_from_client, scripted
 
 HEADER = struct.Struct(">BdI")
@@ -42,6 +43,7 @@ class Session:
         self.consent = False
         self.serial = 0
         self.cmd_id = None  # id of the command being dispatched, set by SessionBrain
+        self.closing_live = None  # shutdown of a live agent whose backend ended on its own
         self.restore_mode = None  # the mode to return to when a task that asked for another one ends
         self.pending = {}
         self.audio = bytearray()
@@ -493,11 +495,13 @@ class Session:
             await self.emit("live.state", on=False, provider=agent.backend.name)
 
     def live_ended(self, agent):
-        """The live backend closed on its own. Detach its agent so a new `live.start`
-        works and push-to-talk audio stops flowing into a dead session."""
+        """The live backend closed or failed on its own. Detach its agent so a new
+        `live.start` works and push-to-talk audio stops flowing into a dead session,
+        then let it shut its loops down."""
         if self.live is agent:
             self.live = None
             self.audio.clear()
+            self.closing_live = asyncio.get_running_loop().create_task(agent.close())
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -528,8 +532,9 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def run_lines(self, lines):
-        """Run command lines as the session's one acting job (MCP `act`, Live `act`).
+    async def run_lines(self, lines, intent=None):
+        """Run command lines as the session's one acting job (MCP `act`, Live `act`) and
+        return their Outcomes.
 
         Registering the job is what makes "one actor at a time" true: `idle()` then
         refuses a planner task, a mode change or a second batch until this one ends."""
@@ -538,7 +543,7 @@ class Session:
 
         async def act():
             await self.fresh()
-            return await self.brain().raw(lines)
+            return await self.brain().raw(lines, intent)
 
         self.job = asyncio.create_task(act())
         try:
@@ -550,16 +555,13 @@ class Session:
         finally:
             await self.label("Listening")
 
-    async def live_act(self, lines):
-        """Live tool `act`: the same path as MCP act (safety gate, modes)."""
+    async def live_act(self, lines, intent=None):
+        """Live tool `act`: the same path as MCP act (safety gate, modes). Returns Outcomes."""
         if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-            return ["denied: " + DryRunOnly.MESSAGE]
-        try:
-            return await self.run_lines(lines)
-        except ValueError as exc:
-            if "busy" in str(exc):
-                return ["busy: a delegated task is running (task stop to cancel it)"]
-            raise
+            return [Outcome(lines[0], "denied", "denied: " + DryRunOnly.MESSAGE)]
+        if self.stopping or self.job and not self.job.done():
+            return [Outcome(lines[0], "error", "busy: a delegated task is running (task stop to cancel it)")]
+        return await self.run_lines(lines, intent)
 
     async def stop(self, notify=True):
         """Cancel whatever is acting. Safe to call from inside a job (a Live tool that
@@ -646,7 +648,7 @@ class Session:
                     raise ValueError(f"run_task takes text, mode and provider, not {', '.join(sorted(extra))}")
                 return await self.start(args["text"], mode=args.get("mode"), provider=args.get("provider"))
             case "act":
-                return await self.run_lines(args["lines"])
+                return [str(outcome) for outcome in await self.run_lines(args["lines"])]
             case "decide":
                 answers = await self.decider().decide(
                     [Question(**q) for q in args["questions"]],
