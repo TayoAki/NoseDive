@@ -636,6 +636,9 @@ class Brain:
         if not answers:
             return None
         p = answers[0].probability
+        if p is None:
+            self.print(f"step_done unknown ({answers[0].backend} could not check the screen)")
+            return None
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
 

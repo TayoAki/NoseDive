@@ -2,12 +2,11 @@
 
 import base64
 import json
-import os
 from dataclasses import asdict
 
 import httpx
 
-from .base import Frame, Message, ProviderError, StreamTiming
+from .base import Frame, Message, ProviderError, StreamTiming, require_key
 
 
 def image_part(frame: Frame):
@@ -51,7 +50,7 @@ class OpenAIResponses:
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = require_key(self.api_key, "OPENAI_API_KEY", "OpenAI")
         async with httpx.AsyncClient(timeout=60) as client:
             async with client.stream(
                 "POST",

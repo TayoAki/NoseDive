@@ -1,11 +1,11 @@
 """One Decisions request per shared observation."""
 
-import os
 from time import perf_counter
 
 import httpx
 
 from ..providers._http import client
+from ..providers.base import require_key
 from ..providers.openai_responses import image_part
 from .structured import answers, levels, validate
 
@@ -42,7 +42,7 @@ class OpenAIDecisions:
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = require_key(self.api_key, "OPENAI_API_KEY", "OpenAI")
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
         response = await client(self.base_url).post(

@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import json
-import os
 import ssl
 from dataclasses import asdict
 from urllib.parse import urlencode
@@ -11,7 +10,7 @@ from urllib.parse import urlencode
 import certifi
 from websockets.asyncio.client import connect
 
-from .base import ProviderError, StreamTiming
+from .base import ProviderError, StreamTiming, require_key
 from .openai_responses import image_part
 
 
@@ -36,7 +35,7 @@ class OpenAIRealtime:
     ):
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = require_key(self.api_key, "OPENAI_API_KEY", "OpenAI")
         url = (
             self.base_url.replace("https://", "wss://", 1)
             + "/realtime?"

@@ -14,6 +14,7 @@ from starlette.responses import Response
 from pydantic import BaseModel, Field
 
 from ..config import load_config
+from ..specs import effective_decider
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive"]
@@ -76,7 +77,10 @@ class Bridge:
                 await self.close()
                 return response["value"]
         if not self.local:
-            self.local = Session(load_config())
+            cfg = load_config()
+            # Same rule as `run` and `serve`: a decider without its key is replaced, never left to crash.
+            cfg.decider, _ = effective_decider(cfg)
+            self.local = Session(cfg)
         return await self.local.call(op, **args)
 
 

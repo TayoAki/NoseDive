@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config, load_config, split_spec
+from .specs import effective_decider, has_key
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -47,24 +48,7 @@ def _config_from_args(args) -> Config:
 
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
-    vendor, rest = split_spec(spec)
-    if vendor in {"local", "heuristic", "none", "fake"}:
-        return True
-    if vendor in {"openai", "openai-decisions", "decisions"}:
-        return cfg.api_key("openai") is not None
-    if vendor in {"jev", "typesafe"}:
-        return cfg.api_key("typesafe") is not None
-    if vendor == "structured":
-        return _vendor_has_key(cfg, rest)
-    if vendor in {"ollama", "lmstudio", "vllm", "openai-compatible"}:
-        return True
-    key_vendor = {
-        "claude": "anthropic", "google": "gemini", "gemini-live": "gemini", "gemini-computer-use": "gemini",
-        "openai-realtime": "openai", "realtime": "openai",
-    }.get(
-        vendor, vendor
-    )
-    return cfg.api_key(key_vendor) is not None
+    return has_key(cfg, spec)
 
 
 # ---------------------------------------------------------------------- doctor
@@ -182,11 +166,8 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
 
 def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
-    notes = []
-    if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
-                     "That works; set OPENAI_API_KEY for a smarter one.")
-    return notes
+    _, note = effective_decider(cfg)
+    return [note] if note else []
 
 
 def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
@@ -301,10 +282,9 @@ async def _run_async(args, cfg: Config) -> int:
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
+    decider_spec, note = effective_decider(cfg)
+    if note:
+        out(f"note: {note}")
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
@@ -614,9 +594,9 @@ def build_parser() -> argparse.ArgumentParser:
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
-    if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
-        cfg.decider = "local"
+    cfg.decider, note = effective_decider(cfg)
+    if note:
+        notes.append(note)
     if not _vendor_has_key(cfg, cfg.provider):
         vendor, _ = split_spec(cfg.provider)
         env = KEY_ENV_FOR.get(vendor, f"a {vendor} key")

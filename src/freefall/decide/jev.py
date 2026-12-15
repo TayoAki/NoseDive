@@ -1,12 +1,12 @@
 """Opt-in TypeSafe System One adapter. No network access until decide()."""
 
 import base64
-import os
 from time import perf_counter
 from uuid import uuid4
 
 import httpx
 
+from ..providers.base import require_key
 from .structured import answers, levels, validate
 
 
@@ -23,7 +23,7 @@ class JevDecider:
         if not questions:
             return []
         validate(questions)
-        key = self.api_key or os.environ["TYPESAFE_API_KEY"]
+        key = require_key(self.api_key, "TYPESAFE_API_KEY", "TypeSafe")
         start = perf_counter()
         items = {}
         for q in questions:

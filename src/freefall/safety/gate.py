@@ -3,13 +3,18 @@
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
 2. Always-confirm rules (key combos that delete or quit).
-3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails.
+3. Decider `risk` score for mutating commands, with a timeout.
 A low risk score never overrides rules 1-2.
 
+The gate fails closed. A command is allowed only when a checker scored it
+below the threshold. No checker, a slow or failing checker, or an answer
+without a score all mean the risk is unknown, and unknown asks the user. When
+the checker fails the offline heuristic answers in its place: it scores typed
+text by its words and gives no score for anything that depends on the screen.
+
 In dry-run nothing is injected, so `confirm` verdicts are reported as
-"would ask" and the run continues. In live mode the user is asked in the
-terminal and a missing answer counts as "no".
+"would ask" and the run continues. In live mode the user is asked and a
+missing answer counts as "no".
 """
 from __future__ import annotations
 
@@ -38,7 +43,9 @@ CONFIRM_COMBOS = [
     {"cmd", "option", "escape"},
     {"cmd", "control", "q"},
 ]
-SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"}
+# Keys that move focus or the view and commit nothing. Space is not here: it
+# presses whatever button has focus, so it is risk-checked like a click.
+SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
 SAFE_COMBOS = [
     {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "a"}, {"cmd", "z"},
@@ -113,25 +120,28 @@ class SafetyGate:
         return True
 
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
+        """(normalized risk, ms, who answered). The risk is None when nobody could judge the command."""
         question = q.risk(self.levels)
         text = f"Proposed action: {cmd.raw}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
-        answers = None
-        backend = ""
+        score: float | None = None
+        backend = "none"
         if self.decider is not None:
             try:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
                 )
                 backend = getattr(self.decider, "name", "decider")
+                score = normalized_score(answers[0], self.levels) if answers else None
             except Exception as exc:
+                # The checker is down or slow: the offline heuristic answers. It scores only
+                # what words can settle (typed text) and gives no score for anything that
+                # depends on the screen, so a click or a Return stays unknown here.
                 backend = f"local (decider failed: {type(exc).__name__})"
-        if answers is None:
-            answers = await self.fallback.decide([question], text=text)
-            backend = backend or "local"
+                score = normalized_score((await self.fallback.decide([question], text=text))[0], self.levels)
         ms = (time.perf_counter() - t0) * 1000
-        return normalized_score(answers[0], self.levels), ms, backend
+        return score, ms, backend
 
     async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
@@ -141,7 +151,9 @@ class SafetyGate:
             return v
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
-            if score is not None and score >= self.threshold:
+            if score is None:
+                v = Verdict("confirm", f"risk unknown ({backend} could not judge it)", None, ms, backend)
+            elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)

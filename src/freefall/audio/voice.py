@@ -63,8 +63,11 @@ class VoicePipeline:
         t0 = time.perf_counter()
         try:
             answers = await asyncio.wait_for(self.decider.decide(questions, text=text), 5.0)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            probs = [a.probability for a in answers]
+            # Every question must be answered: an unanswered "is the request complete"
+            # must not let a partial transcript start the agent early.
+            known = bool(probs) and all(p is not None for p in probs)
+            return (min(probs) if known else None), (time.perf_counter() - t0) * 1000
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 

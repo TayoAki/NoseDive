@@ -30,11 +30,25 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "require_key",
 ]
 
 
 class ProviderError(RuntimeError):
     """Raised for HTTP or protocol errors. Message must not contain secrets."""
+
+
+def require_key(explicit: str | None, env: str, vendor: str) -> str:
+    """The API key for a call: the one the adapter was created with, else `env`.
+
+    A missing key is a ProviderError that names the variable, never a bare KeyError.
+    """
+    import os
+
+    key = explicit or os.environ.get(env)
+    if not key:
+        raise ProviderError(f"no {vendor} API key (set {env})")
+    return key
 
 
 @dataclass
