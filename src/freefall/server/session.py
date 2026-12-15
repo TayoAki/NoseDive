@@ -316,7 +316,10 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key)
+                    known = self.tasks.get(key)
+                    if known is None:
+                        raise ValueError("unknown task")
+                    await self.start(known.title, key=key)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -419,6 +422,9 @@ class Session:
             raise
         self.restore_mode = previous if self.mode != previous else None
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if t is None:  # a task id nobody has: leave the session as it was
+            self.end_task_mode()
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
@@ -491,7 +497,7 @@ class Session:
         except Exception:
             await backend.close()
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+            raise ValueError("live session failed to start") from None
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -507,10 +513,11 @@ class Session:
         """The live backend closed or failed on its own. Detach its agent so a new
         `live.start` works and push-to-talk audio stops flowing into a dead session,
         then let it shut its loops down."""
-        if self.live is agent:
+        closing = agent.close if self.live is agent and agent is not None else None
+        if closing is not None:
             self.live = None
             self.audio.clear()
-            self.closing_live = asyncio.get_running_loop().create_task(agent.close())
+            self.closing_live = asyncio.get_running_loop().create_task(closing())
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -537,7 +544,7 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        self.last_error = f"frame guard tripped: {getattr(self.frame_guard, 'tripped', None)}"
         await self.live_stop()
         await self.stop(False)
 
@@ -558,9 +565,10 @@ class Session:
         try:
             return await self.job
         except asyncio.CancelledError:
-            if asyncio.current_task().cancelling():
+            me = asyncio.current_task()
+            if me is not None and me.cancelling():
                 raise
-            raise ValueError("interrupted")
+            raise ValueError("interrupted") from None
         finally:
             await self.label("Listening")
 
@@ -631,6 +639,7 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 f = self.ring.newest()
+                assert f is not None  # wait_first just returned one
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,

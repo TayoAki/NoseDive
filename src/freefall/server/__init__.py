@@ -90,6 +90,7 @@ class Hub:
     async def control(self, reader, writer):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            result: dict[str, object]
             if not self.sessions:
                 result = {"offline": True}
             elif len(self.sessions) > 1:

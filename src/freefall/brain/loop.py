@@ -161,6 +161,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self.task = ""  # the request being worked on; set by run()
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -187,7 +188,7 @@ class Brain:
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
-        if self.task_from_partial and getattr(self, "task", None):
+        if self.task_from_partial and self.task:
             self.task_from_partial = False
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
@@ -290,7 +291,7 @@ class Brain:
             # screen has changed since (an earlier command opened a dialog, say), so the
             # score describes a screen that is gone: judge again on what is there now.
             assessed = await self.gate.assess(cmd, newest, context)
-            timing.extra["reassessed_on_seq"] = newest.seq
+            timing.extra["reassessed_on_seq"] = newest.seq if newest else None
         verdict: Verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.risk is not None:
@@ -520,7 +521,6 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
-        timing_obj = None
 
         refused = False
 

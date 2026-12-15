@@ -13,3 +13,8 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/

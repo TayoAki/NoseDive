@@ -73,9 +73,9 @@ def rows(x, y, left=(0, 0, 0, 0), right=0, scroll=0):
 class FakeDexter:
     """Speaks protocol 106. Answers each requested obs with the next scripted step."""
 
-    def __init__(self, steps, capture=Rect(50, 40, 300, 220)):
+    def __init__(self, steps, capture=None):
         self.steps = list(steps)
-        self.capture = capture
+        self.capture = capture or Rect(50, 40, 300, 220)
         self.seen = []  # (type, detail)
         self.obs_sizes = set()
 

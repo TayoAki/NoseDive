@@ -2,6 +2,7 @@
 
 import uuid
 from io import BytesIO
+from typing import cast
 
 from PIL import Image
 from ..act.quartz import DryRunBackend
@@ -158,12 +159,17 @@ class WireSink(Executor):
 
 
 class SessionBrain(Brain):
+    @property
+    def session(self):
+        """The session this brain plans for. Its executor is always the wire sink."""
+        return cast(WireSink, self.executor).s
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point":
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             return await Brain._dispatch(self, cmd, timing, frame, assessment)
-        s = self.executor.s
+        s = self.session
         if self.interrupted.is_set() or self.killswitch.stopped:
             if assessment:
                 assessment.cancel()
@@ -189,7 +195,7 @@ class SessionBrain(Brain):
 
     async def report(self, timing):
         c = timing.clocks()
-        await self.executor.s.emit(
+        await self.session.emit(
             "clock.report",
             cmd_id=timing.extra["cmd_id"],
             obs=c["observation"],
@@ -229,13 +235,9 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        commands = [
-            parse_line(line, width=frame.width, height=frame.height) for line in lines
-        ]
-        if any(
-            not isinstance(c, Command) or "\n" in line or "\r" in line
-            for c, line in zip(commands, lines)
-        ):
+        parsed = [parse_line(line, width=frame.width, height=frame.height) for line in lines]
+        commands = [c for c in parsed if isinstance(c, Command)]
+        if len(commands) != len(lines) or any("\n" in line or "\r" in line for line in lines):
             raise ValueError("invalid command batch")
         self.task = intent or "Direct commands"
         outcomes = []

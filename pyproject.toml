@@ -68,7 +68,12 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
-dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]
+dev = [
+  "pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
+  # Lint and types, run by `make check` and CI.
+  "ruff==0.17.7",
+  "mypy==2.4.1", "mypy-extensions==1.2.0", "pathspec==1.1.1", "librt==0.17.0",
+]
 
 [project.scripts]
 freefall = "freefall.cli:main"
@@ -79,3 +84,52 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = [".venv", "app/build", "app/.build"]
+
+[tool.ruff.lint]
+# Rules that find defects, not style: syntax errors, undefined and unused names,
+# bugbear, and background tasks nobody holds a reference to. All pass today;
+# widen the list one rule at a time, with the fixes in the same change.
+select = ["E9", "F", "B", "PLE", "RUF006"]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+follow_imports = "silent"
+# Checked on every push, strictly, and clean. What is left out still has
+# errors: live/, cli.py, bench_live.py, and the modules that import macOS
+# frameworks (act/quartz.py, act/ax.py, act/interrupt.py, capture/). Add a
+# module here in the change that makes it pass.
+files = [
+  "src/freefall/commands.py",
+  "src/freefall/specs.py",
+  "src/freefall/config.py",
+  "src/freefall/clock.py",
+  "src/freefall/types.py",
+  "src/freefall/privacy.py",
+  "src/freefall/telemetry.py",
+  "src/freefall/safety",
+  "src/freefall/decide",
+  "src/freefall/tasks",
+  "src/freefall/brain",
+  "src/freefall/server",
+  "src/freefall/mcp",
+  "src/freefall/providers",
+  "src/freefall/audio",
+  "src/freefall/point",
+  "src/freefall/act/events.py",
+  "src/freefall/act/keys.py",
+  "src/freefall/act/mapping.py",
+  "src/freefall/act/executor.py",
+]
+
+[[tool.mypy.overrides]]
+# No type stubs, or only installed on a Mac.
+module = ["msgpack", "sounddevice", "mss", "mss.*", "Quartz", "ScreenCaptureKit", "AVFoundation", "CoreMedia",
+          "ApplicationServices", "AppKit", "Foundation", "objc"]
+ignore_missing_imports = true

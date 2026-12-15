@@ -85,7 +85,7 @@ class LocalDecider:
                 words = set(re.findall(r"\w+", text.lower()))
                 scores = [len(words & set(re.findall(r"\w+", o.lower()))) + 0.01 for o in opts]
                 total = sum(scores) or 1.0
-                a.probabilities = {o: s / total for o, s in zip(opts, scores)}
+                a.probabilities = {o: s / total for o, s in zip(opts, scores, strict=True)}
                 a.choice = max(a.probabilities, key=a.probabilities.__getitem__) if opts else None
             else:
                 a.score = risk_level(text, q.levels or 5)

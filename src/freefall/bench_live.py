@@ -18,7 +18,6 @@ import array
 import asyncio
 import json
 import math
-import os
 import shutil
 import statistics
 import struct

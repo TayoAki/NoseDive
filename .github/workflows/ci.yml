@@ -1,5 +1,6 @@
-# Every push and pull request: one-command install on a clean Mac, Python
-# tests, Swift tests and build, and a secret scan. Actions are pinned by commit.
+# Every push and pull request: lint, types and the Python tests on Linux for
+# each supported Python; one-command install on a clean Mac with the Python
+# tests, Swift tests and build; and a secret scan. Actions are pinned by commit.
 name: CI
 
 on:
@@ -16,6 +17,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  python:
+    name: Lint, types and tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install (exact pins from pyproject.toml)
+        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+      - name: Lint
+        run: python -m ruff check .
+      - name: Types
+        run: python -m mypy
+      - name: Tests (offline; tests/conftest.py refuses the network)
+        run: python -m pytest -p no:cacheprovider
+
   test:
     name: Install and test (macOS)
     runs-on: macos-latest

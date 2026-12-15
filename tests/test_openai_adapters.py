@@ -119,7 +119,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
             {"name": "wrong"},
         ):
             with mock_http(
-                lambda _: httpx.Response(
+                lambda _, row=row: httpx.Response(
                     200, json={"answers": [{"name": "done", **row}]}
                 )
             ):

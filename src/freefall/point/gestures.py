@@ -42,7 +42,7 @@ def classify(rows, held: bool, button_threshold: float = 0.5, scroll_threshold: 
     if scroll:
         ticks = int(scroll) or (1 if scroll > 0 else -1)
         return Gesture("scroll", x, y, ticks)
-    presses = sum(1 for before, now in zip([held, *left[:-1]], left) if now and not before)
+    presses = sum(1 for before, now in zip([held, *left[:-1]], left, strict=True) if now and not before)
     if presses >= 2:
         return Gesture("double", x, y)
     if all(left):
@@ -112,6 +112,6 @@ def presses_twice(rows, threshold: float = 0.5) -> bool:
     """A double click: wait for the whole step before asking again."""
     for column in (2, 3):
         down = [r[column] >= threshold for r in rows]
-        if sum(1 for before, now in zip([False, *down[:-1]], down) if now and not before) >= 2:
+        if sum(1 for before, now in zip([False, *down[:-1]], down, strict=True) if now and not before) >= 2:
             return True
     return False

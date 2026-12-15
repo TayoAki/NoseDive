@@ -213,8 +213,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     numeric = bool(tokens) and _NUM.fullmatch(tokens[0]) is not None
 
     def numbers(n: int) -> list[int] | None:
-        values = [_number(t) for t in tokens[:n]]
-        return None if len(values) < n or None in values else values  # type: ignore[return-value]
+        values = [v for v in map(_number, tokens[:n]) if v is not None]
+        return values if len(values) == n else None
 
     def only(n: int, usage: str) -> Rejected | None:
         """Refuse anything written after the `n` arguments a verb takes."""
@@ -225,7 +225,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if _fraction(tokens[i], tokens[i + 1]):
             return bad(f"{name} {tokens[i]},{tokens[i + 1]} is a fraction of the screen; write screenshot pixels")
         x, y = _number(tokens[i]), _number(tokens[i + 1])
-        return None if in_bounds(x, y) else bad(f"{name} {x},{y} outside screenshot")  # type: ignore[arg-type]
+        if x is None or y is None or not in_bounds(x, y):
+            return bad(f"{name} {x},{y} outside screenshot")
+        return None
 
     if verb in {"move", "double", "click"}:
         xy = numbers(2)
@@ -466,6 +468,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count)
             if isinstance(p, Command):
+                assert self.width is not None and self.height is not None  # checked in __post_init__
                 p = grid_to_frame(p, self.width, self.height)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count)

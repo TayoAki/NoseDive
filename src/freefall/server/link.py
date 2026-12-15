@@ -122,7 +122,7 @@ class Handshake:
             return None
         auth = create.get("auth")
         client_nonce = auth.get("nonce") if isinstance(auth, dict) else None
-        if not valid_nonce(client_nonce):
+        if not isinstance(client_nonce, str) or not valid_nonce(client_nonce):
             raise LinkRefused("link authentication required")
         server_nonce = new_nonce()
         self._expected = proof(self.token, "client", client_nonce, server_nonce)
@@ -130,10 +130,13 @@ class Handshake:
 
     def verify(self, raw: object) -> None:
         """Check the client's `session.auth`, the only thing it may send next."""
-        try:
-            event = json.loads(raw) if isinstance(raw, str) else None
-            sent = event["data"]["proof"] if event["type"] == "session.auth" else None
-        except (ValueError, TypeError, KeyError, RecursionError):
-            sent = None
+        sent = None
+        if isinstance(raw, str):
+            try:
+                event = json.loads(raw)
+                if event["type"] == "session.auth":
+                    sent = event["data"]["proof"]
+            except (ValueError, TypeError, KeyError, RecursionError):
+                sent = None
         if not (isinstance(sent, str) and self._expected and hmac.compare_digest(sent.encode(), self._expected.encode())):
             raise LinkRefused("link authentication failed")

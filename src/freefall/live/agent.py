@@ -245,7 +245,7 @@ class LiveAgent:
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
-            f = await ring.wait_for(lambda f: f.seq > last_seq, timeout=5)
+            f = await ring.wait_for(lambda f, seen=last_seq: f.seq > seen, timeout=5)
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)

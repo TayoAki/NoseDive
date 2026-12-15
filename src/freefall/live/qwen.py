@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import base64
 
-from ..types import Frame, ToolSpec
+from ..types import Frame
 from .openai import OpenAIRealtimeBackend
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"

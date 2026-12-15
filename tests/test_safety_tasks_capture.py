@@ -122,8 +122,9 @@ def test_ring_wait_for_change():
             await asyncio.sleep(0.03)
             ring.push(Frame(b"", 1, 1, 2.0, changed=True))
 
-        asyncio.create_task(later())
+        pushed = asyncio.create_task(later())
         f = await ring.wait_change_after(1.0, 1.0)
+        await pushed
         assert f is not None and f.t == 2.0 and f.seq == 2
 
     run(go())

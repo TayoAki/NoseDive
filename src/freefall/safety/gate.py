@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, TextIO
 
 from ..commands import Command
 from ..decide import base as q
@@ -211,7 +211,7 @@ class TerminalAnswers:
     question only takes lines typed after it was shown.
     """
 
-    def __init__(self, stream=None):
+    def __init__(self, stream: TextIO | None = None):
         self._stream = stream  # default: sys.stdin, looked up when the first question is asked
         self._lines: queue.SimpleQueue[str | None] = queue.SimpleQueue()
         self._thread: threading.Thread | None = None
