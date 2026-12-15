@@ -19,6 +19,7 @@ from freefall.server.session import Session
 from freefall.tasks import TaskStore
 from freefall.types import Frame
 
+from waiting import eventually
 from wire import ack, client, send, until
 
 
@@ -206,12 +207,10 @@ def test_a_stop_asked_for_by_a_live_tool_leaves_the_session_usable(monkeypatch):
         await s.live_start()
         model = s.live.backend  # the test plays the realtime model: tool calls in, tool results out
         await model.q.put(LiveEvent("tool_call", call_id="c1", name="task", args={"op": "delegate", "text": "long job"}))
-        await asyncio.sleep(0.3)
-        assert s.job and not s.job.done()
+        await eventually(lambda: s.job is not None and not s.job.done())
         await model.q.put(LiveEvent("tool_call", call_id="c2", name="task", args={"op": "stop"}))
-        await asyncio.sleep(0.3)
-        assert ("task", {"ok": True}) in model.results  # the stop itself was not cancelled
-        assert s.job.done() and not s.stopping and s.current is None
+        await eventually(lambda: ("task", {"ok": True}) in model.results)  # the stop itself was not cancelled
+        await eventually(lambda: s.job.done() and not s.stopping and s.current is None)
         s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
         assert (await s.start("another task"))["state"] == "active"  # was: "busy" until some other stop
         await s.stop(False)
@@ -234,8 +233,7 @@ def test_a_live_session_that_closes_on_its_own_can_be_started_again():
         await s.live_start()
         first = s.live
         await first.backend.q.put(LiveEvent("closed"))  # what a dropped realtime socket yields
-        await asyncio.sleep(0.05)
-        assert s.live is None
+        await eventually(lambda: s.live is None)
         await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is not None and s.live is not first
         states = [json.loads(m)["data"]["on"] for m in s.ws.sent if isinstance(m, str) and '"live.state"' in m]

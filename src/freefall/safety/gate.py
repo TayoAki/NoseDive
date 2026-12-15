@@ -231,16 +231,24 @@ class TerminalAnswers:
             self._thread = threading.Thread(target=self._read, name="freefall-confirm", daemon=True)
             self._thread.start()
 
-    def forget_typed_so_far(self) -> None:
+    def typed_ahead(self) -> int:
+        """How many typed lines are waiting that no question has taken."""
+        return self._lines.qsize()
+
+    def forget_typed_so_far(self) -> int:
         """Drop lines typed before the question was shown: a late answer to
-        the last question, or a stray Return, must not answer this one."""
+        the last question, or a stray Return, must not answer this one.
+        Returns how many lines were dropped."""
+        dropped = 0
         while True:
             try:
                 line = self._lines.get_nowait()
             except queue.Empty:
-                return
+                return dropped
             if line is None:
                 self._ended = True
+            else:
+                dropped += 1
 
     async def next(self, timeout: float) -> str | None:
         """The next line typed, or None when the time is up or input has ended."""
@@ -267,7 +275,9 @@ async def terminal_confirm(
     the question was shown runs it; silence, end of input and anything else do not."""
     answers = answers or _terminal
     answers.start()
-    answers.forget_typed_so_far()
+    if answers.forget_typed_so_far():
+        # Say so: someone who typed "y" early would otherwise wait for a run that never comes.
+        print("\n[confirm] ignoring what was typed before this question", flush=True)
     print(f"\n[confirm] {cmd.canonical}  ({verdict.reason}). Run it? [y/N] ", end="", flush=True)
     answer = await answers.next(timeout)
     if answer is None:

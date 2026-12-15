@@ -53,15 +53,18 @@ def test_an_unanswered_question_does_not_swallow_the_answer_to_the_next_one(caps
     assert "no answer: not run" in capsys.readouterr().out
 
 
-def test_a_line_typed_before_the_question_is_shown_does_not_answer_it():
+def test_a_line_typed_before_the_question_is_shown_does_not_answer_it(capsys):
     async def run():
         with terminal() as (type_, answers):
             assert await ask(answers, timeout=0.3) is False
             type_("y\n")  # a late yes to the question that already gave up
-            await asyncio.sleep(0.15)
+            async with asyncio.timeout(5):
+                while answers.typed_ahead() == 0:  # until the terminal has read it: it was typed before the next question
+                    await asyncio.sleep(0.01)
             return await ask(answers, timeout=0.3)
 
     assert asyncio.run(run()) is False
+    assert "ignoring what was typed before this question" in capsys.readouterr().out  # and the user is told
 
 
 def test_when_input_ends_every_question_is_a_no_and_nothing_waits():

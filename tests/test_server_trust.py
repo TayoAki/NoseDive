@@ -26,6 +26,7 @@ from freefall.server.link import PROTOCOL
 from freefall.server.session import HEADER, Session
 from freefall.types import Frame
 
+from waiting import eventually
 from wire import ack, client, frame, send, until
 
 
@@ -113,8 +114,7 @@ def test_buffered_audio_is_capped_at_two_minutes():
         async with client() as (ws, s):
             for _ in range(6):
                 await ws.send(chunk)
-            await send(ws, "media.frame.meta", seq=17, display=7)  # an event after the audio: all six were taken
-            await asyncio.sleep(0.2)
+            await eventually(lambda: len(s.audio) >= 6 * 900_000)  # all six were taken
             held = len(s.audio)
             await ws.send(chunk)  # the seventh would pass 120 s
             error = await until(ws, "error")

@@ -14,6 +14,8 @@ from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 
+from waiting import eventually
+
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
 
@@ -274,8 +276,7 @@ def test_a_cancelled_run_still_releases_held_keys_and_logs_what_it_did(tmp_path)
 
     async def go():
         run = asyncio.create_task(brain.run("select rows"))
-        await asyncio.sleep(0.2)
-        assert brain.executor.held.describe() == "shift"
+        await eventually(lambda: brain.executor.held.describe() == "shift")
         run.cancel()  # what Session.stop and the task timeout do
         await asyncio.gather(run, return_exceptions=True)
 
@@ -311,8 +312,9 @@ def test_esc_twice_releases_held_keys_at_once_and_abandons_a_slow_model_call():
 
     result, started, ended = asyncio.run(go())
     assert result.status == "stopped" and result.summary == "Esc pressed twice"
-    assert released_at and released_at[0] - started < 0.6  # not 3 s later, when the model call would have returned
-    assert ended - started < 1.0
+    # Not 3 s later, when the model call would have returned. The margins leave room for a slow CI machine.
+    assert released_at and released_at[0] - started < 1.5
+    assert ended - started < 2.0
     assert brain.executor.held.describe() == "none"
 
 

@@ -1,0 +1,12 @@
+# Secret-scan settings (CI runs `gitleaks detect` over the full history).
+# All default rules apply. The one allowance below is a made-up token in the
+# handshake test vectors: both test suites compute proofs from it, so it has to
+# be in the repository. It is matched by its exact value, so a real token
+# anywhere, including in the same file, is still reported.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The example link token in contract/link.json (a test vector, not a credential)"
+regexTarget = "secret"
+regexes = ['''^(?:0123456789abcdef){4}$''']
