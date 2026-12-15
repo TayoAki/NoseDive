@@ -2,8 +2,8 @@
 
 Compares the path the fake planner uses today (an AX lookup, `freefall-client locate`,
 exact by construction) with the Dexter pointer lane (`point "..."` through a
-running brain, its safety gate and the connected freefall-client client). Needs a brain
-started with FREEFALL_POINTER=dexter and an `freefall-client connect --target-app
+running brain, its safety gate and the connected client). Needs a brain started
+with FREEFALL_POINTER=dexter and a `freefall-client connect --target-app
 FixtureApp` session (see app/scripts/bench_pointer.sh).
 
     python app/scripts/bench_pointer.py snapshot OUT.jpg     # guard + save one frame, no model call
@@ -46,7 +46,8 @@ PRESS = re.compile(r"^(click|double|drag) (\d+) (\d+)")
 NUM = {k: re.compile(rf"{k} (\d+) ms") for k in ("step median", "max", "inference median", "setup", "first press")}
 
 
-def freefall-client(*args):
+def client(*args):
+    """Run the freefall-client binary and return what it printed."""
     return subprocess.run([FREEFALL_CLIENT, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
@@ -57,7 +58,7 @@ def rect(ident):
     # [x, y, w, h], ...}' (crop px) when AX cannot be read, e.g. a locked screen.
     if os.environ.get("BENCH_RECTS"):
         return tuple(json.loads(os.environ["BENCH_RECTS"])[ident])
-    return tuple(int(v) for v in freefall-client("locate", "--app", APP, "--id", ident, "--rect", "--in-app-frame").split())
+    return tuple(int(v) for v in client("locate", "--app", APP, "--id", ident, "--rect", "--in-app-frame").split())
 
 
 def guard_box():
@@ -91,7 +92,7 @@ def bench_ax(n):
         times, hits = [], 0
         for _ in range(n):
             t0 = time.perf_counter()
-            cx, cy = (int(v) for v in freefall-client("locate", "--app", APP, "--id", ident, "--in-app-frame").split())
+            cx, cy = (int(v) for v in client("locate", "--app", APP, "--id", ident, "--in-app-frame").split())
             times.append((time.perf_counter() - t0) * 1000)
             hits += x <= cx < x + w and y <= cy < y + h
         print(f"ax {ident:<14} hit {hits}/{n}  lookup {summary(times)} (includes freefall-client process start)")

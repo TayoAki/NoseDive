@@ -19,7 +19,10 @@ missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import queue
 import re
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -195,10 +198,79 @@ class SafetyGate:
         return v
 
 
-async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {cmd.canonical}  ({verdict.reason}). Run it? [y/N] "
-    try:
-        answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
-    except Exception:
+CONFIRM_TIMEOUT_S = 60.0
+
+
+class TerminalAnswers:
+    """Lines typed at the terminal, read by one background thread.
+
+    `input()` in a worker thread cannot be cancelled. After a timeout it kept
+    waiting: it swallowed the next line typed, so the answer to a later
+    question was thrown away and counted as "no", and it kept the process
+    alive at exit. Here one daemon thread reads every line into a queue, and a
+    question only takes lines typed after it was shown.
+    """
+
+    def __init__(self, stream=None):
+        self._stream = stream  # default: sys.stdin, looked up when the first question is asked
+        self._lines: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        self._thread: threading.Thread | None = None
+        self._ended = False
+
+    def _read(self) -> None:
+        stream = self._stream if self._stream is not None else sys.stdin
+        try:
+            for line in iter(stream.readline, ""):
+                self._lines.put(line)
+        except (OSError, ValueError):
+            pass
+        self._lines.put(None)  # end of input: nobody is there to say yes
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._read, name="freefall-confirm", daemon=True)
+            self._thread.start()
+
+    def forget_typed_so_far(self) -> None:
+        """Drop lines typed before the question was shown: a late answer to
+        the last question, or a stray Return, must not answer this one."""
+        while True:
+            try:
+                line = self._lines.get_nowait()
+            except queue.Empty:
+                return
+            if line is None:
+                self._ended = True
+
+    async def next(self, timeout: float) -> str | None:
+        """The next line typed, or None when the time is up or input has ended."""
+        deadline = time.monotonic() + timeout
+        while not self._ended and time.monotonic() < deadline:
+            try:
+                line = self._lines.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.05)
+                continue
+            if line is None:
+                self._ended = True
+            return line
+        return None
+
+
+_terminal = TerminalAnswers()
+
+
+async def terminal_confirm(
+    cmd: Command, verdict: Verdict, *, answers: TerminalAnswers | None = None, timeout: float = CONFIRM_TIMEOUT_S
+) -> bool:
+    """Ask at the terminal whether to run `cmd`. Only "y" or "yes" typed after
+    the question was shown runs it; silence, end of input and anything else do not."""
+    answers = answers or _terminal
+    answers.start()
+    answers.forget_typed_so_far()
+    print(f"\n[confirm] {cmd.canonical}  ({verdict.reason}). Run it? [y/N] ", end="", flush=True)
+    answer = await answers.next(timeout)
+    if answer is None:
+        print("\n[confirm] no answer: not run", flush=True)
         return False
     return answer.strip().lower() in {"y", "yes"}

@@ -437,8 +437,12 @@ def cmd_run(args) -> int:
                   "so it runs in dry-run only. Pick a real model for --live.")
             return 2
         cfg.dry_run = False
+        if args.no_tap:
+            print("WARNING: --no-tap turns the kill switch off. Esc twice will NOT stop the agent, and your own "
+                  "mouse and keyboard will not pause it. The only way to stop it is Ctrl+C in this terminal.")
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this Mac. Esc twice stops it.")
+            stop = "Ctrl+C in this terminal is the only way to stop it." if args.no_tap else "Esc twice stops it."
+            print(f"LIVE mode moves your mouse and types on this Mac. {stop}")
             if input("Type 'live' to continue: ").strip() != "live":
                 print("aborted")
                 return 2
@@ -551,7 +555,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="do not install the listen-only input tap")
+    r.add_argument("--no-tap", action="store_true",
+                   help="do not install the listen-only input tap. With --live this turns OFF the Esc-twice kill "
+                        "switch and the pause on your own input; only Ctrl+C stops the run")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 
@@ -578,7 +584,7 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop")
     lb.add_argument("--decider", help="decider for the safety gate and check (default from config)")
     lb.add_argument("--stt", help="speech-to-text for the planner path")
-    lb.add_argument("--freefall", help="path to the freefall binary (default app/build/freefall)")
+    lb.add_argument("--freefall", help="path to the freefall-client binary (default app/build/freefall-client)")
     lb.add_argument("--fixture", help="path to FixtureApp.app (default app/build/FixtureApp.app)")
     lb.add_argument("--wav", help="request WAV (16-bit mono); default: generated with `say`")
     lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run")

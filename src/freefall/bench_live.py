@@ -1,11 +1,11 @@
 """`freefall bench live`: Live mode vs the planner loop on FixtureApp.
 
 Each run: fresh FixtureApp (opened in the background, never activated), the
-headless `freefall` client in background mode limited to FixtureApp, an
+headless `freefall-client` in background mode limited to FixtureApp, an
 in-process brain, and a scripted spoken request from a WAV generated with
 macOS `say` (no microphone). The WAV goes through the same binary audio path a
 client mic uses. Completion is verified independently by reading FixtureApp's
-labels over AX with `freefall read`.
+labels over AX with `freefall-client read`.
 
 Clocks (all on the brain's session clock):
   speech start / end   first and last voiced 20 ms frame of the WAV as sent
@@ -152,7 +152,7 @@ class Bench:
     async def calibrate(self) -> list[str]:
         """Scripts for the offline planner (`fake:fixture`): the fake model
         cannot see, so its two turns use FixtureApp's real AX positions,
-        measured once by searching locally (freefall act, background mode)."""
+        measured once by searching locally (freefall-client act, background mode)."""
 
         async def locate(ident):
             p = await asyncio.create_subprocess_exec(
@@ -431,7 +431,7 @@ def _fmt(v, nd=0):
 
 async def bench_live(args, cfg: Config) -> int:
     root = Path(__file__).resolve().parents[2]
-    freefall = Path(args.freefall or root / "app/build/freefall")
+    freefall = Path(args.freefall or root / "app/build/freefall-client")  # what app/scripts/bundle.sh builds
     fixture = Path(args.fixture or root / "app/build/FixtureApp.app")
     for p in (freefall, fixture):
         if not p.exists():

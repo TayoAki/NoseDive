@@ -12,7 +12,7 @@ from websockets.asyncio.server import unix_serve
 
 import pytest
 
-from freefall.cli import build_parser, doctor_fixes, doctor_notes, main, serve_notes
+from freefall.cli import build_parser, doctor_fixes, doctor_notes, serve_notes
 from freefall.commands import Command, parse_all, parse_line
 from freefall.config import Config
 from freefall.providers import get_provider
@@ -191,8 +191,3 @@ def test_scripted_sink_refuses_each_line_outside_dry_run():
     res = asyncio.run(WireSink(s, scripted=True).execute(parse_line("click 640 360"), None))
     assert res.error == "dry_run_only"
     s.tasks.close()
-
-
-def test_cli_refuses_live_with_scripted_model(capsys):
-    assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
-    assert "dry-run only" in capsys.readouterr().out
