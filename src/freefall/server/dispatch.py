@@ -51,6 +51,8 @@ def stale(cmd, frame, latest, now):
 
 
 class WireGate(SafetyGate):
+    confirm_timeout_s = 60.0  # no answer in this time is a "no"
+
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
@@ -72,11 +74,11 @@ class WireGate(SafetyGate):
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            self.confirm_timeout_s,
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=cmd.canonical + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=self.confirm_timeout_s,
         )
         await s.label("Working")
         return approved is True

@@ -13,6 +13,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from ..commands import quote
 from ..config import load_config
 from ..specs import effective_decider
 from ..server import Session, socket_path
@@ -146,8 +147,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        return await bridge.call("act", lines=[f"point {quote(instruction)}"])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:

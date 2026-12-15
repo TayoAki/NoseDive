@@ -389,3 +389,35 @@ def test_check_says_so_when_no_verifier_can_look_at_the_screen():
 
     result = asyncio.run(run())
     assert not result["ok"] and "no verifier" in result["error"]
+
+
+def test_the_choice_tier_only_takes_a_confident_pick_and_respects_none_of_these():
+    """When no element matches by name, a checker picks from the numbered list.
+    A weak pick, or "none of these", must fall through to no target: a click on
+    the wrong control is worse than asking the user again."""
+    from freefall.decide.base import Answer
+    from freefall.live.resolve import Resolver
+
+    class Picks:
+        name = "test"
+
+        def __init__(self, choose):
+            self.choose = choose
+
+        async def decide(self, questions, *, text="", images=(), state=None):
+            choice, p = self.choose(questions[0].options)
+            return [Answer("target", "choice", choice=choice, probabilities={choice: p} if choice else None, backend="test")]
+
+    async def ax():
+        return FIXTURE
+
+    async def find(choose):
+        r = Resolver(ax, None, lambda: None, chooser=Picks(choose))
+        found = await r.find("the thing that opens the report", wait_s=0)
+        return (found.via, found.x, found.y) if found else None
+
+    sure = asyncio.run(find(lambda options: (options[0], 0.9)))
+    assert sure is not None and sure[0] == "ax+choice"
+    assert asyncio.run(find(lambda options: (options[0], 0.2))) is None           # a guess is not a target
+    assert asyncio.run(find(lambda options: ("none of these", 0.95))) is None     # the checker said it is not there
+    assert asyncio.run(find(lambda options: ("42. something not listed", 0.9))) is None

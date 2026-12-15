@@ -73,9 +73,10 @@ def rows(x, y, left=(0, 0, 0, 0), right=0, scroll=0):
 class FakeDexter:
     """Speaks protocol 106. Answers each requested obs with the next scripted step."""
 
-    def __init__(self, steps, capture=None):
+    def __init__(self, steps, capture=None, actions_session=None):
         self.steps = list(steps)
         self.capture = capture or Rect(50, 40, 300, 220)
+        self.actions_session = actions_session  # set to answer for a session nobody opened
         self.seen = []  # (type, detail)
         self.obs_sizes = set()
 
@@ -100,7 +101,7 @@ class FakeDexter:
                 await ws.send(pack("obs_ack", session_id=raw["session_id"], frame_id=raw["frame_id"]))
                 if raw["request"] and self.steps:
                     step_rows, status = self.steps.pop(0)
-                    msg = dict(session_id=raw["session_id"], rows=step_rows, first_frame_id=raw["frame_id"] + 2,
+                    msg = dict(session_id=self.actions_session or raw["session_id"], rows=step_rows, first_frame_id=raw["frame_id"] + 2,
                                read_frame_id=raw["frame_id"], inference_ms=12.5)
                     if status:
                         msg["step_status"] = status
@@ -282,6 +283,55 @@ def test_repeated_presses_stop_at_the_limit():
     assert lines == ["click 140 106", "click 140 106"]
 
 
+def test_the_pointer_stops_as_soon_as_the_run_is_stopped():
+    steps = [(rows(0.3, 0.3, left=(1, 0, 0, 0)), None)] + [(rows(0.3, 0.3), None)] * 50
+    result, lines, _ = asyncio.run(run_pointer(steps, should_stop=lambda: True))
+    assert result.status == "stopped" and result.detail == "interrupted" and lines == []
+
+
+def test_the_pointer_gives_up_after_its_time_limit():
+    steps = [(rows(0.3, 0.3), None)] * 500  # moves forever, never done
+
+    async def go():
+        async with dexter(steps) as (fake, connect):
+            p = DexterPointer("ws://127.0.0.1:8770/ws", max_seconds=0.4, connect=connect)
+            started = asyncio.get_running_loop().time()
+            result = await p.point("Click OK", frames=ring_with(masked_jpeg()), dispatch=lambda line: asyncio.sleep(0, True))
+            return result, asyncio.get_running_loop().time() - started
+
+    result, took = asyncio.run(go())
+    assert result.status == "timeout" and took < 3
+
+
+def test_actions_for_a_session_nobody_opened_are_refused():
+    async def go():
+        lines = []
+
+        async def dispatch(line):
+            lines.append(line)
+            return True
+
+        async with dexter([(rows(0.3, 0.3, left=(1, 0, 0, 0)), None)] * 5, actions_session="someone-else") as (fake, connect):
+            p = DexterPointer("ws://127.0.0.1:8770/ws", max_seconds=3, connect=connect)
+            return await p.point("Click OK", frames=ring_with(masked_jpeg()), dispatch=dispatch), lines
+
+    result, lines = asyncio.run(go())
+    assert result.status == "error" and "another session" in result.detail and lines == []
+
+
+@pytest.mark.parametrize("capture", [Rect(-10, 40, 300, 220), Rect(50, -1, 300, 220), Rect(W - 100, 40, 300, 220), Rect(50, H - 100, 300, 220)])
+def test_a_capture_area_outside_the_frame_is_refused(capture):
+    async def go():
+        async with dexter([(rows(0.5, 0.5), "complete")], capture=capture) as (fake, connect):
+            p = DexterPointer("ws://127.0.0.1:8770/ws", max_seconds=3, connect=connect)
+            result = await p.point("Click OK", frames=ring_with(masked_jpeg()), dispatch=lambda line: asyncio.sleep(0, True))
+            return result, [k for k, _ in fake.seen]
+
+    result, seen = asyncio.run(go())
+    assert result.status == "error" and "outside" in result.detail
+    assert "obs" not in seen and "warmup" not in seen  # no frame was sent for a view it should not have
+
+
 def test_unreachable_server_is_an_error_not_a_crash():
     async def refuse(url):
         raise ConnectionRefusedError()
@@ -335,6 +385,23 @@ def test_planner_point_line_runs_pointer_lines_through_the_gate():
     assert all(t.extra["verdict"] in ("allow", "confirm") for t in result.timings)
     assert [e.kind for e in backend.posted][:4] == ["mouse_move", "mouse_move", "mouse_down", "mouse_up"]
     assert "Pointer lane (available" in provider.calls[0]["messages"][0].content
+
+
+def test_the_brain_hands_its_stop_state_to_the_pointer_and_runs_none_of_its_lines_once_stopped():
+    box = {}
+
+    class Watching(ScriptedPointer):
+        async def point(self, instruction, *, frames, dispatch, should_stop, stop_after_press=False):
+            before = should_stop()
+            box["brain"].interrupt("user mouse_move")  # the user takes over while the pointer works
+            box["seen"] = (before, should_stop(), await dispatch("click 200 150"))
+            return PointResult("stopped", "interrupted")
+
+    brain, backend, _ = brain_with(Watching([]), ['point "Click the Search button"\n', 'done "ok"\n'])
+    box["brain"] = brain
+    asyncio.run(brain.run("search"))
+    assert box["seen"] == (False, True, False)
+    assert backend.posted == []
 
 
 def test_point_without_a_pointer_feeds_back_and_runs_nothing():
@@ -527,6 +594,10 @@ def test_probe_handshake_sends_no_frames():
 def test_mcp_point_tool_quotes_the_instruction():
     from freefall.mcp import build
 
+    # A backslash before n or t, and a quote before the end: unescaped, the line
+    # would read as a line break, a tab and a string that ends early.
+    INSTRUCTION = 'Open "C:\\new\\tools" then click "Apply\\"'
+
     class Bridge:
         async def call(self, op, **args):
             self.last = (op, args)
@@ -539,11 +610,11 @@ def test_mcp_point_tool_quotes_the_instruction():
     server = build(bridge)
 
     async def go():
-        return await server.call_tool("freefall_point", {"instruction": 'Click "Apply" \\ now'})
+        return await server.call_tool("freefall_point", {"instruction": INSTRUCTION})
 
     asyncio.run(go())
     op, args = bridge.last
     assert op == "act"
     parsed = parse_line(args["lines"][0])
-    assert parsed.verb == "point" and parsed.args["text"] == 'Click "Apply" \\ now'
+    assert parsed.verb == "point" and parsed.args["text"] == INSTRUCTION
     assert json.dumps(args)  # plain data over the control channel

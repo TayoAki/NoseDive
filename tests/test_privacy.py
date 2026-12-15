@@ -106,3 +106,19 @@ def test_other_apps_in_frame_fail():
     assert lit_outside(jpeg(whole_screen), box) > 0.1
     with pytest.raises(RuntimeError):
         check(jpeg(whole_screen), box)
+
+
+def test_the_guard_allows_only_a_few_pixels_of_bleed_around_a_window():
+    """JPEG edges bleed a few pixels past a window. Anything lit further out is
+    another app (a notification, a neighbouring window) and must stop the stream."""
+    win = [[250, 150, 130, 130]]  # x 250-380, y 150-280
+
+    def with_strip_at(x0, x1):
+        def draw(d):
+            app_only(d)
+            d.rectangle((x0, 150, x1, 280), fill="white")  # full window height, left of the window
+        return jpeg(draw)
+
+    assert FrameGuard(win)(with_strip_at(246, 249))        # inside the 6 px allowance
+    assert not FrameGuard(win)(with_strip_at(200, 240))    # 10 to 50 px out: something else is on screen
+    assert not FrameGuard(win)(with_strip_at(100, 140))

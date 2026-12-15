@@ -195,6 +195,17 @@ def test_grid_denormalize_points_and_bounds():
             {"direction": "down", "magnitude": 500},
             ["scroll 640 400 0 400"],
         ),
+        # The two names the Computer Use model really sends for these actions.
+        (
+            "scroll_at",
+            {"x": 500, "y": 500, "direction": "up", "magnitude": 500},
+            ["scroll 640 400 0 -400"],
+        ),
+        (
+            "type_text_at",
+            {"x": 500, "y": 100, "text": "Freefall", "press_enter": True},
+            ["click 640 80", 'type "Freefall"', "press return"],
+        ),
         (
             "type",
             {"text": 'hello "world"', "press_enter": True},
@@ -715,3 +726,13 @@ def test_live_session_resumption_on_goaway_and_socket_drop():
     # Expired handles (> 2 hours) must not be reused.
     clock.advance(RESUMPTION_HANDLE_TTL_S + 1.0)
     assert provider.state.valid_handle(clock()) is None
+
+
+def test_a_provider_withholds_actions_that_need_confirmation_unless_told_otherwise():
+    """Gemini marks some actions "require_confirmation". The provider must not
+    turn those into command lines by default: the user has not been asked yet."""
+    provider = GeminiComputerUseProvider("gemini-3-flash-computer-use", "test-key")
+    assert provider.require_confirmation_blocks is True
+    call = {"x": 500, "y": 500, "safety_decision": {"decision": "require_confirmation", "explanation": "Sends an email"}}
+    withheld = action_to_lines("click", call, width=1280, height=800)
+    assert len(withheld) == 1 and withheld[0].startswith('say "') and "click 640 400" not in withheld[0]
