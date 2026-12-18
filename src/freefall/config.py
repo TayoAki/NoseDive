@@ -105,11 +105,14 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"
+    stt: str = "openai:gpt-4o-mini-transcribe"  # or "whisper:<ggml model file>" to transcribe on this Mac
     partial_every_s: float = 1.0
+    whisper_cli: str = ""  # full path of whisper.cpp's whisper-cli; "" = PATH, then Homebrew's folders
+    whisper_language: str = "en"  # a language code, or "auto" (unreliable on short commands)
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
+    live_stt: str = ""  # "" = the realtime model hears you; a speech-to-text spec = only text goes to it
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 

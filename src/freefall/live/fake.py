@@ -52,6 +52,7 @@ class FakeLiveBackend:
         self._calls = 0
         self.text_turns = text_turns
         self.texts: list[str] = []
+        self.audio_bytes = 0  # what reached the "model" as sound
         self._awaiting = 0  # tool results still to come for the current step
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -59,6 +60,7 @@ class FakeLiveBackend:
         self.tools = [t.name for t in tools]
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
+        self.audio_bytes += len(pcm)
         dur = len(pcm) / 2 / rate
         if voiced(pcm):
             if not self._speaking:

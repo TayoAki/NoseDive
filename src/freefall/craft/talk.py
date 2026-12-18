@@ -3,7 +3,8 @@
 `freefall craft` uses this. The model gets the craft prompt and tools; every
 tool call goes through CraftTools, so the safety rule is the same as in the
 app, and its result goes back to the model. Turns are typed lines or speech
-(a WAV file or the microphone) sent to the model as audio.
+(a WAV file or the microphone): sent to the model as audio, or transcribed
+here first (`dictate`, e.g. with whisper.cpp) so only text leaves the machine.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import asyncio
 import json
 from typing import Any, AsyncIterator, Callable
 
+from ..audio.stt import STT
+from ..audio.vad import EnergyVAD
 from ..live.base import LiveEvent
 from .prompt import craft_prompt
 from .tools import TOOLS, CraftTools
@@ -113,6 +116,46 @@ class Conversation:
         await self.backend.send_audio(b"\0\0" * int(rate * tail_s), rate)
         self._last_input = self._mark()
         return await self.settled()
+
+    async def dictate(self, chunks: AsyncIterator[tuple[bytes, int]], stt: STT) -> bool:
+        """Speech transcribed here, an utterance at a time, each sent to the model as a typed
+        turn. The audio never reaches the model. Listening goes on while the model works."""
+        utterances: asyncio.Queue[tuple[bytes, int] | None] = asyncio.Queue()
+
+        async def segment() -> None:
+            vad: EnergyVAD | None = None
+            rate = 16_000
+            try:
+                async for pcm, rate in chunks:
+                    if self.closed:
+                        break
+                    vad = vad or EnergyVAD(rate=rate)
+                    for ev in vad.feed(pcm):
+                        if ev.kind == "end":
+                            utterances.put_nowait((ev.pcm, rate))
+                for ev in vad.flush() if vad is not None else []:
+                    utterances.put_nowait((ev.pcm, rate))
+            finally:
+                utterances.put_nowait(None)
+
+        reader = asyncio.create_task(segment())
+        finished = True
+        try:
+            while (item := await utterances.get()) is not None:
+                pcm, rate = item
+                try:
+                    text = (await stt.transcribe(pcm, rate)).strip()
+                except Exception as exc:
+                    self.errors.append(f"speech-to-text: {exc}")
+                    self.out(f"could not transcribe that: {exc}"[:300])
+                    continue
+                if text:
+                    self.out(f"you: {text}")
+                    finished = await self.say(text) and finished
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        return finished
 
     async def settled(self) -> bool:
         """Wait until the model is done: no tool call running, a turn completed after

@@ -185,8 +185,8 @@ def test_if_the_voice_model_fails_to_start_the_apps_server_is_ended_too(tmp_path
         s, _ = craft_session(tmp_path)
         real_agent = s.craft_agent
 
-        async def spy(backend):
-            agent = await real_agent(backend)
+        async def spy(*args):
+            agent = await real_agent(*args)
             started.append(agent.craft.client)
             return agent
 
@@ -198,3 +198,41 @@ def test_if_the_voice_model_fails_to_start_the_apps_server_is_ended_too(tmp_path
 
     live, after = asyncio.run(run())
     assert live is None and not after.ok and "not connected" in after.error
+
+
+def test_with_whisper_a_spoken_edit_reaches_the_app_as_text_and_the_audio_stays_here(tmp_path, monkeypatch):
+    import array
+    import math
+
+    from fake_whisper import calls, model, wrapper
+
+    from freefall.live import fake
+
+    made = []
+
+    def create(name, config, silence_ms=300, **kw):
+        made.append(fake.FakeLiveBackend(name, script=[[("run_command", {"id": "mix.volume", "params": {"track": "Kick", "db": -6}})]],
+                                         silence_ms=silence_ms, text_turns=True))
+        return made[-1]
+
+    monkeypatch.setattr(fake, "create", create)
+    rate = 24_000
+    speech = array.array("h", (int(0.3 * 32767 * math.sin(2 * math.pi * 220 * i / rate)) for i in range(int(1.0 * rate)))).tobytes()
+
+    async def run():
+        s, log = craft_session(tmp_path)
+        whisper_model = model(tmp_path / "whisper", " Turn the kick down 6 dB.")
+        s.cfg.live_stt, s.cfg.whisper_cli = f"whisper:{whisper_model}", wrapper(tmp_path / "whisper")
+        await s.live_start()
+        for chunk in (speech, b"\0\0" * int(0.8 * rate)):
+            for i in range(0, len(chunk), 1920):
+                s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
+            await asyncio.sleep(0.05)
+        await until(lambda: ran(log) == ["mix.volume"], timeout_s=10)
+        await s.live_stop()
+        return made[0], whisper_model, s.ws.data("live.transcript")
+
+    backend, whisper_model, transcripts = asyncio.run(run())
+    assert backend.texts == ["Turn the kick down 6 dB."] and backend.audio_bytes == 0
+    assert calls(whisper_model)[0]["wav"]["rate"] == 16_000
+    assert {"role": "user", "text": "Turn the kick down 6 dB.", "final": True} in transcripts

@@ -421,3 +421,101 @@ def test_the_choice_tier_only_takes_a_confident_pick_and_respects_none_of_these(
     assert asyncio.run(find(lambda options: (options[0], 0.2))) is None           # a guess is not a target
     assert asyncio.run(find(lambda options: ("none of these", 0.95))) is None     # the checker said it is not there
     assert asyncio.run(find(lambda options: ("42. something not listed", 0.9))) is None
+
+
+# ------------------------------------------------- speech transcribed here (live_stt)
+class Sent:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, message):
+        if isinstance(message, str):
+            self.sent.append(json.loads(message))
+
+    def data(self, kind):
+        return [e["data"] for e in self.sent if e["type"] == kind]
+
+
+async def speak(s, *chunks):
+    """Client microphone audio, as the app sends it: 24 kHz PCM16 in 40 ms pieces."""
+    for chunk in chunks:
+        for i in range(0, len(chunk), 1920):
+            s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
+        await asyncio.sleep(0.05)
+
+
+async def until(predicate, timeout_s=8.0):
+    for _ in range(int(timeout_s / 0.05)):
+        if predicate():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("timed out")
+
+
+def test_with_live_stt_the_model_gets_the_words_and_never_the_audio():
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_stt = "fake:open the second result"
+        s.ws = Sent()
+        await s.live_start()
+        backend = s.live.backend
+        await speak(s, tone(1.2), silence(0.8))
+        await until(lambda: backend.texts)
+        said, gate_context = list(backend.texts), s.live.user_text
+        await s.live_stop()
+        return said, gate_context, backend.audio_bytes, s.ws.data("live.transcript")
+
+    said, gate_context, audio_bytes, transcripts = asyncio.run(run())
+    assert said == ["open the second result"] and audio_bytes == 0
+    assert {"role": "user", "text": "open the second result", "final": True} in transcripts
+    assert gate_context == "open the second result"  # what the safety gate is told the user asked
+
+
+def test_without_live_stt_the_model_hears_the_audio():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        await speak(s, tone(0.3))
+        audio_bytes = s.live.backend.audio_bytes
+        await s.live_stop()
+        return audio_bytes
+
+    assert asyncio.run(run()) > 0
+
+
+def test_a_failed_transcription_is_reported_and_live_mode_goes_on(tmp_path):
+    from fake_whisper import model, wrapper
+
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_stt = f"whisper:{model(tmp_path, exit=3, stderr='error: failed to load model')}"
+        s.cfg.whisper_cli = wrapper(tmp_path)
+        s.ws = Sent()
+        await s.live_start()
+        await speak(s, tone(0.8), silence(0.8))
+        await until(lambda: s.ws.data("error"))
+        live, backend = s.live, s.live.backend
+        errors = list(live.metrics.errors)
+        await s.live_stop()
+        return live, backend, errors, s.ws.data("error")
+
+    live, backend, errors, sent = asyncio.run(run())
+    assert sent == [{"code": "audio", "message": "Cannot transcribe what you said"}]
+    assert live is not None and backend.texts == [] and backend.audio_bytes == 0
+    assert "failed to load model" in errors[0]
+
+
+def test_live_mode_does_not_start_with_a_speech_to_text_it_cannot_use(tmp_path):
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_stt = f"whisper:{tmp_path / 'ggml-missing.bin'}"
+        s.ws = Sent()
+        try:
+            await s.live_start()
+        except ValueError as exc:
+            return s.live, str(exc), s.ws.data("live.state")
+        raise AssertionError("Live mode started")
+
+    live, error, states = asyncio.run(run())
+    assert live is None and "not found" in error
+    assert states[-1]["on"] is False and "ggml-missing.bin" in states[-1]["error"]

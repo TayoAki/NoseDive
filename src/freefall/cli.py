@@ -175,6 +175,25 @@ def doctor_notes(cfg: Config) -> list[str]:
     return ([note] if note else []) + safety_notes(cfg)
 
 
+def speech_check(cfg: Config) -> tuple[list[str], list[str]]:
+    """(status lines, fixes) for speech-to-text that runs on this Mac (whisper:). Transcribes nothing."""
+    from .audio.whisper import WhisperError, create
+
+    lines: list[str] = []
+    fixes: list[str] = []
+    for setting, spec in (("stt", cfg.stt), ("live_stt", cfg.live_stt)):
+        vendor, model = split_spec(spec)
+        if vendor != "whisper":
+            continue
+        try:
+            found = create(model, cfg)
+            lines.append(f"{setting}: whisper.cpp on this Mac, {found.binary} with {found.model} ({found.language})")
+        except WhisperError as exc:
+            lines.append(f"{setting}: {spec} cannot run")
+            fixes.append(f"{setting} = {spec!r} cannot run: {exc}")
+    return lines, fixes
+
+
 def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
@@ -235,7 +254,11 @@ def cmd_doctor(args) -> int:
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
-    print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+    print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}"
+          + (f" live_stt={cfg.live_stt}" if cfg.live_stt else ""))
+    speech_lines, speech_fixes = speech_check(cfg)
+    for line in speech_lines:
+        print(f"Speech to text {line}")
     brain_up = _port_open("127.0.0.1", 8765)
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else
           "not running (Freefall.app starts one by itself; by hand: freefall serve)"))
@@ -248,7 +271,7 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
-    fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
+    fixes = doctor_fixes(perms, keys, up, cfg, _host_app()) + speech_fixes
     if point_fix:
         fixes.append(point_fix)
     for note in doctor_notes(cfg):
@@ -466,6 +489,7 @@ def cmd_craft(args) -> int:
     cfg.craft_cli = args.cli or cfg.craft_cli
     cfg.craft_mode = args.mode or cfg.craft_mode
     cfg.live_provider = args.live_provider or cfg.live_provider
+    cfg.live_stt = cfg.live_stt if args.stt is None else args.stt
     if not cfg.craft_app:
         print("pick an app: --app filmcraft or --app soundcraft (or craft_app in your config)", file=sys.stderr)
         return 2
@@ -483,14 +507,23 @@ def cmd_craft(args) -> int:
     if talking and not (args.text or args.voice or args.voice_file or sys.stdin.isatty()):
         print("nothing to do: pass --text, --voice or --voice-file (or run it in a terminal to type)", file=sys.stderr)
         return 2
+    stt = None
+    if talking and (args.voice or args.voice_file) and cfg.live_stt:
+        from .audio import make_stt
+
+        try:
+            stt = make_stt(cfg.live_stt, cfg)
+        except (ValueError, RuntimeError) as exc:
+            print(f"error: speech-to-text {cfg.live_stt}: {exc}", file=sys.stderr)
+            return 2
     try:
-        return asyncio.run(_craft_async(args, cfg, app, cli))
+        return asyncio.run(_craft_async(args, cfg, app, cli, stt))
     except KeyboardInterrupt:
         print("\nstopped (Ctrl+C)")
         return 130
 
 
-async def _craft_async(args, cfg: Config, app, cli: str) -> int:
+async def _craft_async(args, cfg: Config, app, cli: str, stt=None) -> int:
     from .craft import CraftError, CraftTools, open_client
 
     try:
@@ -538,8 +571,9 @@ async def _craft_async(args, cfg: Config, app, cli: str) -> int:
             from .audio import mic_chunks, wav_chunks
 
             source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
-            print("listening" + (f" to {args.voice_file}" if args.voice_file else ": speak, Ctrl+C ends"), flush=True)
-            finished = await talk.listen(source)
+            print("listening" + (f" to {args.voice_file}" if args.voice_file else ": speak, Ctrl+C ends")
+                  + (f"; {stt.name} transcribes it here and only the text goes to the model" if stt else ""), flush=True)
+            finished = await (talk.dictate(source, stt) if stt else talk.listen(source))
         elif args.text:
             for text in args.text:
                 print(f"you: {text}", flush=True)
@@ -757,6 +791,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--text", action="append", help="a typed turn (repeatable); without --text or --voice you type")
     c.add_argument("--voice", action="store_true", help="speak into the microphone")
     c.add_argument("--voice-file", help="a 16-bit WAV file as the microphone")
+    c.add_argument("--stt", metavar="SPEC",
+                   help="transcribe your speech here first, e.g. whisper:~/models/ggml-base.en.bin; only the text goes "
+                        "to the model (default: live_stt from the config; \"\" sends the audio)")
     c.add_argument("--live", action="store_true", help="let it edit the project (default: dry run, nothing changes)")
     c.add_argument("--find", metavar="WORDS", help="no model: the commands these words find, and what the safety rule does")
     c.add_argument("--rules", action="store_true", help="no model: every command that asks first or is refused, and why")
@@ -778,6 +815,7 @@ def serve_notes(cfg: Config) -> list[str]:
         env = KEY_ENV_FOR.get(vendor, f"a {vendor} key")
         notes.append(f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you add it "
                      "(Freefall.app > Settings > Models) or pick another model")
+    notes += speech_check(cfg)[1]  # push-to-talk or Live mode would fail on the first word
     return notes + safety_notes(cfg)
 
 

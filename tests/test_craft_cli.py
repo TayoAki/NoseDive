@@ -10,6 +10,7 @@ import math
 
 import pytest
 from fake_craft import ran, wrapper
+from fake_whisper import wrapper as wrapper_whisper
 
 from freefall.audio import write_wav
 from freefall.cli import main
@@ -105,3 +106,23 @@ def test_what_stops_it_before_any_model_is_called(tmp_path, capsys, monkeypatch)
     code, _ = craft(tmp_path)  # no --text or --voice, and the tests' stdin is not a terminal
     assert code == 2 and "nothing to do" in capsys.readouterr().err
     assert models == []
+
+
+def test_with_stt_speech_is_transcribed_here_and_only_text_reaches_the_model(tmp_path, monkeypatch, capsys):
+    from fake_whisper import model
+
+    rate = 16_000
+    speech = array.array("h", (int(0.3 * 32767 * math.sin(2 * math.pi * 220 * i / rate)) for i in range(int(0.6 * rate))))
+    wav = tmp_path / "request.wav"
+    write_wav(wav, speech.tobytes() + b"\0\0" * int(0.6 * rate), rate)
+    monkeypatch.setenv("FREEFALL_WHISPER_CLI", wrapper_whisper(tmp_path / "whisper"))
+    whisper_model = model(tmp_path / "whisper", " Turn the kick down 6 dB.")
+    models = scripted(monkeypatch, [VOLUME])
+    code, log = craft(tmp_path, "--live", "--voice-file", str(wav), "--stt", f"whisper:{whisper_model}")
+    out = capsys.readouterr().out
+    assert code == 0 and log == ["mix.volume"]
+    assert models[0].texts == ["Turn the kick down 6 dB."] and models[0].audio_bytes == 0
+    assert "transcribes it here and only the text goes to the model" in out and "you: Turn the kick down 6 dB." in out
+
+    code, _ = craft(tmp_path, "--voice-file", str(wav), "--stt", f"whisper:{tmp_path / 'ggml-missing.bin'}")
+    assert code == 2 and "not found" in capsys.readouterr().err and len(models) == 1  # no model was started

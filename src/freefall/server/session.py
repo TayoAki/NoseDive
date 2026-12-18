@@ -481,9 +481,17 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
+        stt = None
+        if cfg.live_stt:  # the user's speech is transcribed here; only text goes to the model
+            try:
+                stt = make_stt(cfg.live_stt, cfg)
+            except Exception as exc:
+                await self.emit("live.state", on=False, provider=provider or cfg.live_provider,
+                                error=f"speech-to-text {cfg.live_stt}: {exc}"[:300])
+                raise ValueError(f"speech-to-text {cfg.live_stt}: {exc}") from None
         backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
         if cfg.craft_app:
-            agent = await self.craft_agent(backend)
+            agent = await self.craft_agent(backend, stt)
         else:
             grounder = None
             if cfg.grounder:
@@ -494,7 +502,7 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = self.decider()
             resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-            agent = LiveAgent(self, backend, resolver, decider)
+            agent = LiveAgent(self, backend, resolver, decider, stt=stt)
         try:
             await agent.start()
         except Exception:
@@ -506,7 +514,7 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def craft_agent(self, backend):
+    async def craft_agent(self, backend, stt=None):
         """Live mode that drives a Craft app's commands (cfg.craft_app) instead of the screen."""
         from ..craft import CraftError, CraftTools, get_app, open_client, resolve_cli
         from ..craft.live import CraftLiveAgent
@@ -525,7 +533,7 @@ class Session:
             confirm=self.craft_confirm,
             say=lambda text: self.emit("say", text=text),
         )
-        return CraftLiveAgent(self, backend, tools)
+        return CraftLiveAgent(self, backend, tools, stt=stt)
 
     async def craft_confirm(self, summary):
         """Ask the user in the app's confirmation pill. No reply in time is a no."""

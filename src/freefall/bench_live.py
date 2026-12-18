@@ -320,7 +320,7 @@ class Bench:
                 r.model_calls = len(turns)
                 r.frames_to_model = len(turns) * self.cfg.frames_per_turn
                 stt_model = self.cfg.stt.split(":", 1)[-1]
-                r.cost_usd = (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6 + len(pcm) / 2 / rate / 60 * (0.0 if self.cfg.stt.startswith("fake") else STT_PER_MIN.get(stt_model, 0.003))
+                r.cost_usd = (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6 + len(pcm) / 2 / rate / 60 * (0.0 if self.cfg.stt.startswith(("fake", "whisper")) else STT_PER_MIN.get(stt_model, 0.003))
                 r.notes.append(f"planner tokens in={tin} out={tout} turns={len(turns)}")
                 if s.last_error:
                     r.notes.append(f"error {s.last_error}")

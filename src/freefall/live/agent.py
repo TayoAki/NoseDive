@@ -23,6 +23,8 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
+from ..audio.stt import STT
+from ..audio.vad import EnergyVAD
 from ..commands import POINTER, VERB_ALIASES, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -150,9 +152,15 @@ class LiveAgent:
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
+        stt: STT | None = None,
     ):
         self.s = session
         self.backend = backend
+        # None: the model hears the user's voice. Otherwise each utterance is transcribed
+        # here (live_stt, e.g. whisper.cpp) and only its text goes to the model.
+        self.stt = stt
+        self.vad = EnergyVAD(rate=24000) if stt is not None else None
+        self.heard: asyncio.Queue[bytes] = asyncio.Queue()
         self.resolver = resolver
         self.decider = decider
         self.crop_below = crop_below
@@ -195,6 +203,8 @@ class LiveAgent:
             asyncio.create_task(self._guarded(self._frames)),
             asyncio.create_task(self._guarded(self._audio)),
         ]
+        if self.stt is not None:
+            self.loops.append(asyncio.create_task(self._guarded(self._transcribe)))
 
     async def _guarded(self, pump) -> None:
         """Run a send pump. If it fails the model is no longer hearing or seeing, so the
@@ -241,7 +251,33 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            if self.vad is None:
+                await self.backend.send_audio(pcm, 24000)
+                continue
+            for ev in self.vad.feed(pcm):  # the audio stays here; finished utterances go to _transcribe
+                if ev.kind == "end":
+                    self.heard.put_nowait(ev.pcm)
+
+    async def _transcribe(self) -> None:
+        """Each utterance, transcribed here in the order spoken, becomes a text turn for the model."""
+        assert self.stt is not None
+        while True:
+            pcm = await self.heard.get()
+            t0 = self.s.clock.now()
+            try:
+                text = (await self.stt.transcribe(pcm, 24000)).strip()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.metrics.errors.append(f"speech-to-text: {exc}"[:200])
+                await self.s.emit("error", code="audio", message="Cannot transcribe what you said")
+                continue
+            if not text:
+                continue
+            self.user_text = text
+            self.trace.append({"t": round(self.s.clock.now(), 3), "user": text[-200:], "stt_ms": round((self.s.clock.now() - t0) * 1000)})
+            await self.s.emit("live.transcript", role="user", text=text[-400:], final=True)
+            await self.backend.send_text(text)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
