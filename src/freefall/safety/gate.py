@@ -273,12 +273,18 @@ async def terminal_confirm(
 ) -> bool:
     """Ask at the terminal whether to run `cmd`. Only "y" or "yes" typed after
     the question was shown runs it; silence, end of input and anything else do not."""
+    return await terminal_yes_no(f"{cmd.canonical}  ({verdict.reason}). Run it?", answers=answers, timeout=timeout)
+
+
+async def terminal_yes_no(question: str, *, answers: TerminalAnswers | None = None, timeout: float = CONFIRM_TIMEOUT_S) -> bool:
+    """Ask a yes/no question at the terminal. Only "y" or "yes" typed after the
+    question was shown is a yes; silence, end of input and anything else are a no."""
     answers = answers or _terminal
     answers.start()
     if answers.forget_typed_so_far():
         # Say so: someone who typed "y" early would otherwise wait for a run that never comes.
         print("\n[confirm] ignoring what was typed before this question", flush=True)
-    print(f"\n[confirm] {cmd.canonical}  ({verdict.reason}). Run it? [y/N] ", end="", flush=True)
+    print(f"\n[confirm] {question} [y/N] ", end="", flush=True)
     answer = await answers.next(timeout)
     if answer is None:
         print("\n[confirm] no answer: not run", flush=True)

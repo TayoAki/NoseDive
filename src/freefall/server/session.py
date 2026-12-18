@@ -482,26 +482,65 @@ class Session:
             return
         cfg = self.cfg
         backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = self.decider()
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        if cfg.craft_app:
+            agent = await self.craft_agent(backend)
+        else:
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = self.decider()
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+            agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
         except Exception:
-            await backend.close()
+            await agent.close()  # the backend, and a Craft app's server with it
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
             raise ValueError("live session failed to start") from None
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
+
+    async def craft_agent(self, backend):
+        """Live mode that drives a Craft app's commands (cfg.craft_app) instead of the screen."""
+        from ..craft import CraftError, CraftTools, get_app, open_client, resolve_cli
+        from ..craft.live import CraftLiveAgent
+
+        cfg = self.cfg
+        try:
+            app = get_app(cfg.craft_app)
+            client = await open_client(app, resolve_cli(app, cfg.craft_cli), cfg.craft_mode, call_timeout_s=cfg.craft_call_timeout_s)
+        except (CraftError, ValueError) as exc:
+            await backend.close()
+            await self.emit("live.state", on=False, provider=backend.name, error=str(exc)[:300])
+            raise ValueError(str(exc)) from None
+        tools = CraftTools(
+            client,
+            may_change=lambda: self.mode != "dry-run",  # Dry-run changes nothing in the project either
+            confirm=self.craft_confirm,
+            say=lambda text: self.emit("say", text=text),
+        )
+        return CraftLiveAgent(self, backend, tools)
+
+    async def craft_confirm(self, summary):
+        """Ask the user in the app's confirmation pill. No reply in time is a no."""
+        from .dispatch import WireGate
+
+        key = "cf_" + uuid.uuid4().hex
+        await self.label("Waiting for you")
+        try:
+            approved = await self.request(
+                key, "confirm.request", WireGate.confirm_timeout_s,
+                confirm_id=key, cmd_id=None, summary=str(summary)[:300], countdown_s=WireGate.confirm_timeout_s,
+            )
+        finally:
+            await self.label("Listening")
+        return approved is True
 
     async def live_stop(self):
         agent, self.live = self.live, None

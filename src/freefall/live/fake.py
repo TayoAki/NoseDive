@@ -8,7 +8,10 @@ client execution. Use it to measure Freefall's own overhead; model latency
 must come from a real backend.
 
 Spec: `fake:fixture` (the FixtureApp request: search for Jev, then open the
-second result) or `fake:<anything>` with a script passed in code.
+second result) or `fake:<anything>` with a script passed in code. With
+`text_turns`, a typed turn (send_text) also takes the next step of the script,
+and once every tool call of a step has its result the fake answers "done" and
+completes the turn, as a real model's follow-up would.
 """
 from __future__ import annotations
 
@@ -30,7 +33,8 @@ class FakeLiveBackend:
     audio_rate = 24_000
     prefers_crops = False
 
-    def __init__(self, model: str = "fixture", *, script=None, silence_ms: int = 300, think_s: float = 0.0):
+    def __init__(self, model: str = "fixture", *, script=None, silence_ms: int = 300, think_s: float = 0.0,
+                 text_turns: bool = False):
         self.model = model or "fixture"
         self.name = f"fake:{self.model}"
         self.script = list(script if script is not None else FIXTURE_SCRIPT)
@@ -46,6 +50,9 @@ class FakeLiveBackend:
         self._quiet_s = 0.0
         self._utterance = 0
         self._calls = 0
+        self.text_turns = text_turns
+        self.texts: list[str] = []
+        self._awaiting = 0  # tool results still to come for the current step
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.system = system
@@ -73,6 +80,7 @@ class FakeLiveBackend:
     async def _respond(self, calls) -> None:
         if self.think_s:
             await asyncio.sleep(self.think_s)
+        self._awaiting += len(calls)
         for name, args in calls:
             self._calls += 1
             await self.q.put(LiveEvent("tool_call", call_id=f"call_{self._calls}", name=name, args=dict(args)))
@@ -83,12 +91,24 @@ class FakeLiveBackend:
         return True
 
     async def send_text(self, text: str) -> None:
+        self.texts.append(text)
+        if self.text_turns and self._utterance < len(self.script):
+            step = self.script[self._utterance]  # typed text is not transcribed back, as with the real models
+            self._utterance += 1
+            await self._respond(step)
+            if step:
+                return  # the turn completes once the results are back
         await self.q.put(LiveEvent("transcript_out", text="ok"))
         await self.q.put(LiveEvent("turn_complete"))
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         self.results.append((name, result))
         await self.q.put(LiveEvent("usage", usage=Usage()))
+        if self.text_turns and self._awaiting > 0:
+            self._awaiting -= 1
+            if self._awaiting == 0:  # the model's follow-up to its tool results
+                await self.q.put(LiveEvent("transcript_out", text="done"))
+                await self.q.put(LiveEvent("turn_complete"))
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:

@@ -453,6 +453,150 @@ def cmd_run(args) -> int:
         return 130
 
 
+# ----------------------------------------------------------------------- craft
+CRAFT_MODES = ("window", "headless", "demo")  # freefall.craft.MODES, without importing the MCP library to parse
+
+
+def cmd_craft(args) -> int:
+    """Talk to FilmCraft or SoundCraft through their own commands, from the terminal."""
+    from .craft import CraftError, get_app, resolve_cli
+
+    cfg = _config_from_args(args)
+    cfg.craft_app = args.app or cfg.craft_app
+    cfg.craft_cli = args.cli or cfg.craft_cli
+    cfg.craft_mode = args.mode or cfg.craft_mode
+    cfg.live_provider = args.live_provider or cfg.live_provider
+    if not cfg.craft_app:
+        print("pick an app: --app filmcraft or --app soundcraft (or craft_app in your config)", file=sys.stderr)
+        return 2
+    try:
+        app = get_app(cfg.craft_app)
+        cli = resolve_cli(app, cfg.craft_cli)
+    except (CraftError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    talking = not (args.find or args.rules)
+    if talking and args.live and split_spec(cfg.live_provider)[0] == "fake" and cfg.craft_mode != "demo":
+        print(f"refusing --live: {cfg.live_provider} is a scripted model, so it may only edit the demo project "
+              "(--mode demo). Pick a real model to edit your own.", file=sys.stderr)
+        return 2
+    if talking and not (args.text or args.voice or args.voice_file or sys.stdin.isatty()):
+        print("nothing to do: pass --text, --voice or --voice-file (or run it in a terminal to type)", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(_craft_async(args, cfg, app, cli))
+    except KeyboardInterrupt:
+        print("\nstopped (Ctrl+C)")
+        return 130
+
+
+async def _craft_async(args, cfg: Config, app, cli: str) -> int:
+    from .craft import CraftError, CraftTools, open_client
+
+    try:
+        client = await open_client(app, cli, cfg.craft_mode, call_timeout_s=cfg.craft_call_timeout_s)
+    except CraftError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.find or args.rules:
+        try:
+            return await _craft_lookup(args, app, client)
+        finally:
+            await client.close()
+
+    from .live import make_backend
+    from .safety.gate import terminal_yes_no
+
+    live = bool(args.live)
+    print(f"{app.title} ({cfg.craft_mode}) with {cfg.live_provider}: " + (
+        "edits are made, and undo takes them back; saving, exporting and other file actions ask here first"
+        if live else "dry run, nothing in the project changes (pass --live to let it edit)"), flush=True)
+    tools = CraftTools(
+        client,
+        may_change=lambda: live,
+        confirm=lambda summary: terminal_yes_no(f"{summary}: run it?"),
+        say=lambda text: print(f"freefall: {text}", flush=True),
+    )
+    try:
+        backend = make_backend(cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+    except Exception as exc:
+        await client.close()
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    from .craft.talk import Conversation
+
+    talk = Conversation(backend, tools, out=lambda line: print(line, flush=True))
+    try:
+        await talk.start(spoken=bool(args.voice or args.voice_file))
+    except Exception as exc:
+        await talk.close()
+        print(f"error: cannot start {cfg.live_provider}: {exc}", file=sys.stderr)
+        return 1
+    finished = True
+    try:
+        if args.voice or args.voice_file:
+            from .audio import mic_chunks, wav_chunks
+
+            source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+            print("listening" + (f" to {args.voice_file}" if args.voice_file else ": speak, Ctrl+C ends"), flush=True)
+            finished = await talk.listen(source)
+        elif args.text:
+            for text in args.text:
+                print(f"you: {text}", flush=True)
+                finished = await talk.say(text) and finished
+        else:
+            finished = await _craft_typed(talk)
+    finally:
+        await talk.close()
+    calls = tools.log
+    print(f"{len(calls)} command call(s): " + (", ".join(f"{c.get('id', 'steps')} {c.get('outcome', '?')}" for c in calls) or "none"))
+    if not finished:
+        print("the model did not finish its last turn in time", file=sys.stderr)
+    return 0 if finished and not talk.errors else 1
+
+
+async def _craft_typed(talk) -> bool:
+    """Typed turns until an empty line or the end of input."""
+    from .safety.gate import _terminal
+
+    _terminal.start()
+    print("type what you want done; an empty line ends", flush=True)
+    finished = True
+    while True:
+        print("you> ", end="", flush=True)
+        line = await _terminal.next(24 * 3600)
+        if line is None or not line.strip():
+            return finished
+        finished = await talk.say(line.strip()) and finished
+
+
+async def _craft_lookup(args, app, client) -> int:
+    """No model: what words find, or what the safety rule does with every command."""
+    from .craft import ASK, REFUSE, RUN, judge
+    from .craft.policy import summarize
+
+    catalog = await client.catalog()
+    if args.find:
+        found = catalog.search(args.find, limit=10)
+        if not found:
+            print(f"no {app.title} command matches {args.find!r}")
+        for c in found:
+            r = judge(c.id, {}, c, app=app.title)
+            state = "" if c.enabled else f"  [disabled: {c.disabled_reason or 'now'}]"
+            print(f"{r.action:<6} {c.id:<42} {c.label}{state}" + (f"  ({r.reason})" if r.action != RUN and r.reason else ""))
+        return 0
+    rulings = [(c.id, judge(c.id, {}, c, app=app.title)) for c in catalog.commands.values()]
+    groups = summarize(rulings)
+    print(f"{app.title}: {len(rulings)} commands. Run: {len(groups[RUN])}, ask first: {len(groups[ASK])}, "
+          f"refused: {len(groups[REFUSE])}")
+    reasons = dict(rulings)
+    for action, title in ((ASK, "ask first"), (REFUSE, "refused")):
+        print(f"\n{title}:")
+        for cid in sorted(groups[action]):
+            print(f"  {cid:<42} {reasons[cid].reason}")
+    return 0
+
+
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     from .brain import timing_table
@@ -600,6 +744,23 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
+    c = sub.add_parser("craft", help="talk to FilmCraft or SoundCraft by voice or text: their own commands, not the screen")
+    c.add_argument("--config", help="TOML config path")
+    c.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
+                   help="read VENDOR's key from env var ENV (e.g. gemini=MY_GEMINI_KEY)")
+    c.add_argument("--app", choices=["filmcraft", "soundcraft"], help="the app (default: craft_app in the config)")
+    c.add_argument("--cli", help="full path of filmcraft-cli or soundcraft-cli (default: found on PATH)")
+    c.add_argument("--mode", choices=CRAFT_MODES,
+                   help="window: the open app, once it lets agents in (default); headless: a project of its own; "
+                        "demo: the app's demo project")
+    c.add_argument("--live-provider", help="realtime model, e.g. gemini-live:gemini-4-live (default from config)")
+    c.add_argument("--text", action="append", help="a typed turn (repeatable); without --text or --voice you type")
+    c.add_argument("--voice", action="store_true", help="speak into the microphone")
+    c.add_argument("--voice-file", help="a 16-bit WAV file as the microphone")
+    c.add_argument("--live", action="store_true", help="let it edit the project (default: dry run, nothing changes)")
+    c.add_argument("--find", metavar="WORDS", help="no model: the commands these words find, and what the safety rule does")
+    c.add_argument("--rules", action="store_true", help="no model: every command that asks first or is refused, and why")
+    c.set_defaults(func=cmd_craft)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)

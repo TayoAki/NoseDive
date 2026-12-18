@@ -113,6 +113,12 @@ class Config:
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
+    # voice control of a Craft app (README: Voice control for FilmCraft and SoundCraft)
+    craft_app: str = ""  # "" | "filmcraft" | "soundcraft": Live mode then drives that app's commands
+    craft_cli: str = ""  # full path of filmcraft-cli / soundcraft-cli; "" = find it on PATH
+    craft_mode: str = "window"  # window (the open app) | headless | demo
+    craft_call_timeout_s: float = 60.0
+
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir

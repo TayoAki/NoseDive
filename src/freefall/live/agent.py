@@ -143,7 +143,7 @@ class LiveAgent:
         self,
         session,
         backend: LiveBackend,
-        resolver: Resolver,
+        resolver: Resolver | None,  # None: a mode without screen targets (a Craft app's commands)
         decider,
         *,
         crop_below: float = 0.3,
@@ -175,9 +175,20 @@ class LiveAgent:
         self.user_text = ""
         self.closed = False
 
+    # ------------------------------------------------- what the model is given
+    def system_prompt(self) -> str:
+        return LIVE_PROMPT
+
+    def tool_specs(self) -> list[ToolSpec]:
+        return TOOLS
+
+    def handlers(self) -> dict[str, Any]:
+        """Tool name -> the coroutine function that answers it (called with the model's arguments)."""
+        return {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}
+
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(self.system_prompt(), self.tool_specs())
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -336,7 +347,7 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
-        handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
+        handler = self.handlers().get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -365,6 +376,8 @@ class LiveAgent:
         return key
 
     async def tool_find(self, target: str = "") -> dict:
+        if self.resolver is None:
+            return {"ok": False, "error": "this mode has no screen targets"}
         f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
@@ -384,6 +397,8 @@ class LiveAgent:
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
                 if desc:
+                    if self.resolver is None:
+                        return None, "this mode has no screen targets", labels
                     f = await self.resolver.find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen", labels
@@ -503,7 +518,7 @@ class LiveAgent:
             "tool_calls": len(m.tool_calls),
             "usage": json.loads(json.dumps(m.usage.__dict__)),
             "cost_usd": round(m.usage.cost(self.backend.model), 5),
-            "resolver": dict(self.resolver.stats),
+            "resolver": dict(self.resolver.stats) if self.resolver is not None else {},
             "decisions": m.decisions,
             "interrupts": m.interrupts,
             "errors": m.errors[-5:],
