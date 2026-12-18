@@ -48,6 +48,8 @@ The words the code and the docs use, one meaning each. Where the code uses a dif
 
 **Live mode.** An always-on voice and screen session with a realtime model that acts through tools (`act`, `find`, `check`, `say`, `task`). A preview feature.
 
+**Speech to text (STT).** What turns recorded speech into text: a service (`openai:…`) or whisper.cpp on this Mac (`whisper:<model file>`). `stt` serves ⌃Space and `--voice`. `live_stt`, when set, makes Live mode and `freefall craft` transcribe here and send the model text instead of the user's voice.
+
 ## Stopping
 
 **Kill switch.** Esc twice within one second. Releases held input at once and ends the run.

@@ -71,7 +71,7 @@ flowchart LR
 - **Native macOS app.** A menu-bar app with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and three input modes: Dry-run, Background (works inside another app while your pointer stays put) and Drive. See [The macOS app](#the-macos-app).
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
-- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
+- **Voice in.** Live microphone or a WAV file, transcribed by a service or on your Mac with whisper.cpp. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
@@ -120,6 +120,14 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+Your speech is transcribed by OpenAI unless you choose otherwise (`stt`). To keep your voice on your Mac, transcribe it there with [whisper.cpp](https://github.com/ggml-org/whisper.cpp): `brew install whisper-cpp`, download a model file such as `ggml-base.en.bin` from its [model list](https://huggingface.co/ggerganov/whisper.cpp/tree/main), and name it:
+
+```bash
+freefall run --voice --stt whisper:~/models/ggml-base.en.bin --provider gemini:gemini-3.1-flash-lite
+```
+
+In your config, `stt = "whisper:~/models/ggml-base.en.bin"` covers ⌃Space in the app too. `whisper_language` is `en` unless you set another code (`auto` guesses, badly on short commands), and `whisper_cli` names the executable when it is neither on `PATH` nor in Homebrew's folders. Each utterance goes into a private temporary folder, is transcribed and deleted; whisper.cpp is given no API keys. `freefall doctor` checks the executable and the model file.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
@@ -127,6 +135,7 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: risk check, confirmation for sends and deletes, dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** With a target app set, only that app is captured and read: accessibility lookups read the target app only, password field values are never read, and anything outside the target app's windows is masked out of the frames.
+- **Your voice can stay on your Mac.** With `live_stt = "whisper:~/models/ggml-base.en.bin"`, Live mode transcribes each thing you say on your Mac with whisper.cpp and sends the model only the text. The model then answers once you finish a sentence, and talking over it no longer interrupts it.
 - **Providers.** `live_provider` in your config file (see [Configuration](#configuration)): `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
@@ -150,6 +159,7 @@ Then talk to it, from the terminal or the app:
 freefall craft --app soundcraft --mode demo --text "turn the kick down 6 dB"          # dry run: nothing changes
 freefall craft --app soundcraft --mode demo --live --text "turn the kick down 6 dB" --text "undo that"
 freefall craft --app filmcraft --live --voice                                         # the open FilmCraft window, by voice
+freefall craft --app filmcraft --live --voice --stt whisper:~/models/ggml-base.en.bin  # the same, your voice transcribed on the Mac
 ```
 
 In the app, set `craft_app = "filmcraft"` (or `"soundcraft"`) in your config and turn on **Live**: the app's Dry-run mode changes nothing, Background or Drive lets it edit, and questions appear in the confirmation pill. `craft_cli` gives the executable's full path when it is not on `PATH`; `craft_mode` is `window` (default), `headless` (a project of its own, no window) or `demo` (the app's demo project).
@@ -157,7 +167,7 @@ In the app, set `craft_app = "filmcraft"` (or `"soundcraft"`) in your config and
 - **Window mode needs the app's permission.** The open window is used only once you turn on *Let AI agents use this window* (FilmCraft: Settings › AI Integrations; SoundCraft: Preferences › AI Agents). Until then both apps would quietly edit a hidden copy, so Freefall stops and says so instead.
 - **Undo is the safety net.** An edit runs because undo takes it back. Anything undo cannot take back asks you first: saving, exporting, bouncing, importing, opening or closing projects, recording, clearing the undo history, deleting render files, caches or models, and any command given a file path. The app's own settings, plug-in management and UI automation are refused. A command that is not in the app's list is refused. A "no", no answer and a closed pill all leave it undone. See [ADR 5](docs/adr/0005-craft-apps-undo-is-the-safety-net.md).
 - **Esc twice** ends Live mode and the app's MCP server with it. A job the app already started (an export, say) may keep running inside the app.
-- **What the model is given.** A short summary of the project (tracks, clips, markers, times in seconds) rather than the app's full JSON, which it can still ask for. Model keys are not passed to the app's process. In Live mode the screen frames still go to the model, as they do in Live mode generally.
+- **What the model is given.** A short summary of the project (tracks, clips, markers, times in seconds) rather than the app's full JSON, which it can still ask for. Model keys are not passed to the app's process. In Live mode the screen frames still go to the model, as they do in Live mode generally. With `--stt` or `live_stt` set to `whisper:`, your voice is transcribed on your Mac and only text goes to the model.
 
 This is a prototype. It has been run against the real `filmcraft-cli` and `soundcraft-cli` in demo mode (edits, undo, new project items, window refusal, search), with a scripted model. It has not yet been run with a real voice model or against the apps' open windows on a Mac.
 
@@ -365,7 +375,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes them to the brain it starts, as environment variables of that one process. The command line reads them from your environment. They are never written to files or logs.
 
-**What leaves my Mac?** Screen frames, and your voice while you hold ⌃Space, go to the model provider you picked and nowhere else. There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Screen frames, and your voice while you hold ⌃Space, go to the model provider you picked and nowhere else. There is no telemetry. With `stt` (and `live_stt` for Live mode) set to `whisper:`, your voice is transcribed on your Mac and only the text leaves it. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts inside the target app while your pointer stays put. Esc twice stops everything in every mode.
 
@@ -380,7 +390,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 - Signed and notarized app downloads, so you do not need to build the app yourself.
 - MCP server: more tools and remote brains.
 - More providers and decision backends.
-- Voice control for FilmCraft and SoundCraft: try it with real voice models and the apps' open windows, and add local speech recognition (whisper.cpp) as an input.
+- Voice control for FilmCraft and SoundCraft: try it with real voice models and the apps' open windows.
 - Published latency benchmarks across models.
 
 ## Contributing
