@@ -133,6 +133,34 @@ Turn it on with **Live** in the app's popover, or headless with `app/build/freef
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
+## Voice control for FilmCraft and SoundCraft (prototype)
+
+[FilmCraft](https://github.com/storytold/filmcraft) (video editing) and [SoundCraft](https://github.com/storytold/soundcraft) (music) expose every menu item, button and drag as a named command with JSON parameters, served over MCP by `filmcraft-cli mcp` and `soundcraft-cli mcp`. With one of them set as the craft app, Freefall stops clicking the screen for that app: the voice model finds the app's own command ("razor", "audio gain", "insert plugin") and runs it, then reads the project back to check. A request like "cut the second clip at 3 seconds and turn its audio down 6 dB" becomes two commands, not a dozen clicks.
+
+Install the app's command line from its checkout (`cargo install --path apps/filmcraft-cli --locked`, or `soundcraft-cli`), then try it without a model:
+
+```bash
+freefall craft --app soundcraft --mode demo --find "make the kick louder"   # what a search finds, and what the rule does with it
+freefall craft --app filmcraft --mode demo --rules                          # every command that asks first or is refused, and why
+```
+
+Then talk to it, from the terminal or the app:
+
+```bash
+freefall craft --app soundcraft --mode demo --text "turn the kick down 6 dB"          # dry run: nothing changes
+freefall craft --app soundcraft --mode demo --live --text "turn the kick down 6 dB" --text "undo that"
+freefall craft --app filmcraft --live --voice                                         # the open FilmCraft window, by voice
+```
+
+In the app, set `craft_app = "filmcraft"` (or `"soundcraft"`) in your config and turn on **Live**: the app's Dry-run mode changes nothing, Background or Drive lets it edit, and questions appear in the confirmation pill. `craft_cli` gives the executable's full path when it is not on `PATH`; `craft_mode` is `window` (default), `headless` (a project of its own, no window) or `demo` (the app's demo project).
+
+- **Window mode needs the app's permission.** The open window is used only once you turn on *Let AI agents use this window* (FilmCraft: Settings › AI Integrations; SoundCraft: Preferences › AI Agents). Until then both apps would quietly edit a hidden copy, so Freefall stops and says so instead.
+- **Undo is the safety net.** An edit runs because undo takes it back. Anything undo cannot take back asks you first: saving, exporting, bouncing, importing, opening or closing projects, recording, clearing the undo history, deleting render files, caches or models, and any command given a file path. The app's own settings, plug-in management and UI automation are refused. A command that is not in the app's list is refused. A "no", no answer and a closed pill all leave it undone. See [ADR 5](docs/adr/0005-craft-apps-undo-is-the-safety-net.md).
+- **Esc twice** ends Live mode and the app's MCP server with it. A job the app already started (an export, say) may keep running inside the app.
+- **What the model is given.** A short summary of the project (tracks, clips, markers, times in seconds) rather than the app's full JSON, which it can still ask for. Model keys are not passed to the app's process. In Live mode the screen frames still go to the model, as they do in Live mode generally.
+
+This is a prototype. It has been run against the real `filmcraft-cli` and `soundcraft-cli` in demo mode (edits, undo, new project items, window refusal, search), with a scripted model. It has not yet been run with a real voice model or against the apps' open windows on a Mac.
+
 ## The macOS app
 
 <p align="center">
@@ -352,6 +380,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 - Signed and notarized app downloads, so you do not need to build the app yourself.
 - MCP server: more tools and remote brains.
 - More providers and decision backends.
+- Voice control for FilmCraft and SoundCraft: try it with real voice models and the apps' open windows, and add local speech recognition (whisper.cpp) as an input.
 - Published latency benchmarks across models.
 
 ## Contributing

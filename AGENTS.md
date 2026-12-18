@@ -20,7 +20,8 @@ src/freefall/            the brain (Python)
   mcp/                   the MCP server other agents use
   act/                   commands to OS events (events.py is pure; quartz.py posts)
   live/                  Live mode (realtime voice and screen), a preview
-  cli.py                 `freefall run | serve | doctor | mcp | bench`
+  craft/                 FilmCraft and SoundCraft through their own commands (MCP); policy.py is the craft rule
+  cli.py                 `freefall run | serve | doctor | mcp | bench | craft`
 app/                     the Mac client (Swift)
   Sources/FreefallCore   pure: grammar, protocol, handshake, event planning. Builds on Linux
   Sources/FreefallClient capture, input, session. macOS only
@@ -66,3 +67,4 @@ Run one area: `pytest tests/test_stop_paths.py`, `pytest -k "confirmation"`.
 - `Brain.run` owns cleanup: held keys are released and timings logged however a run ends. Do not add early returns around it.
 - `Session` (server) holds the mode, consent and the running job. A task may ask for a mode for itself; the session's own mode comes back when the task ends.
 - The Swift core does structural text work on Unicode scalars, as Python does on code points. A Swift `Character` can be several of them.
+- Craft commands do not pass through the safety gate: `craft/policy.py` judges them, because the app says what each one does and undo takes edits back. A new command family the rule does not know runs; if it touches files or settings, add it to the rule with a test (`tests/test_craft.py`). `tests/fake_craft.py` stands in for both apps; `tests/test_craft_real.py` checks the real ones when `FILMCRAFT_CLI` and `SOUNDCRAFT_CLI` are set.

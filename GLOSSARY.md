@@ -79,3 +79,13 @@ The words the code and the docs use, one meaning each. Where the code uses a dif
 **Contract.** A file under `contract/` with cases both the Python and the Swift code must agree on. Both test suites run it.
 
 **Six clocks.** The time each command spent in observation, transport, inference, dispatch, app response and feedback.
+
+## Craft apps
+
+**Craft app.** FilmCraft or SoundCraft. Every action in them is a named command (an *id* such as `timeline.razor`) with JSON parameters, served over MCP. With `craft_app` set, Live mode and `freefall craft` run those commands instead of clicking the screen.
+
+**Craft rule.** What decides whether a craft command runs, asks first or is refused (`craft/policy.py`). Undo is the net: an edit runs; what undo cannot take back asks; the app's own settings and unknown ids are refused. It does not use the safety gate or the decider: the app's command list says exactly what each command does.
+
+**Craft mode.** Which session of the app Freefall drives: `window` (the open app, once it lets agents in), `headless` (a project of its own with no window) or `demo` (headless, from the app's demo project). Not the same thing as Dry-run, Background and Drive, which still decide whether anything changes.
+
+**Summary (inspect).** The short view of a project the model is given: tracks, clips, ids, markers and times in seconds. The app's full JSON is the `full` part.
