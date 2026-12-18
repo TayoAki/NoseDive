@@ -46,7 +46,8 @@ def test_the_recording_is_deleted_and_whisper_sees_no_keys(tmp_path, monkeypatch
     asyncio.run(stt.transcribe(tone(0.3, 16_000), 16_000))
     call = calls(path)[0]
     folder = Path(call["wav_path"]).parent
-    assert not folder.exists() and call["cwd"] == str(folder)  # it ran in a private folder, now gone
+    # it ran in a private folder, now gone (compared as real paths: macOS's /var is a link to /private/var)
+    assert not folder.exists() and os.path.realpath(call["cwd"]) == os.path.realpath(folder)
     assert "PATH" in call["env"] and "GGML_METAL_PATH_RESOURCES" in call["env"]
     assert not [n for n in call["env"] if n.endswith("_API_KEY") or n.startswith("FREEFALL_")]
 
@@ -114,7 +115,7 @@ def test_make_stt_finds_whisper_and_says_what_is_missing(tmp_path, monkeypatch):
     home_model = Path.home() / "models" / "ggml-base.en.bin"  # the tests' own throwaway home
     home_model.parent.mkdir(parents=True, exist_ok=True)
     home_model.write_text("{}")
-    assert make_stt("whisper:~/models/ggml-base.en.bin", Config(whisper_cli=cli)).model == str(home_model)
+    assert make_stt("whisper:~/models/ggml-base.en.bin", Config(whisper_cli=cli)).model == os.path.realpath(home_model)
 
     with pytest.raises(WhisperError, match="not found. Download a ggml model file"):
         make_stt(f"whisper:{tmp_path / 'ggml-missing.bin'}", Config(whisper_cli=cli))
