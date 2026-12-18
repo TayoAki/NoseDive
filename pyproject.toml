@@ -122,6 +122,7 @@ files = [
   "src/freefall/providers",
   "src/freefall/audio",
   "src/freefall/point",
+  "src/freefall/craft",
   "src/freefall/act/events.py",
   "src/freefall/act/keys.py",
   "src/freefall/act/mapping.py",
